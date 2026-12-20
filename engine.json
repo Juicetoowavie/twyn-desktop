@@ -1,0 +1,83 @@
+{
+  "release": "b13523",
+  "base_url": "https://github.com/ggml-org/llama.cpp/releases/download/b13523/",
+  "builds": {
+    "linux-x86_64-cpu": {
+      "file": "llama-b13523-bin-ubuntu-x64.tar.gz",
+      "sha256": "5f9addb8b9a310cffb33c0f6037d88a04e8be1cb11a530728758de58128c161c"
+    },
+    "linux-x86_64-gpu": {
+      "file": "llama-b13523-bin-ubuntu-vulkan-x64.tar.gz",
+      "sha256": "5d17fe1c8e495baec612761ebc45ae7448c1d60295561f03d343823aa18f5ff2"
+    },
+    "linux-aarch64-cpu": {
+      "file": "llama-b13523-bin-ubuntu-arm64.tar.gz",
+      "sha256": "79fca63369bfaec55db4f002fc07b811032d579730fb1b305d4037a9eee8c04e"
+    },
+    "linux-aarch64-gpu": {
+      "file": "llama-b13523-bin-ubuntu-vulkan-arm64.tar.gz",
+      "sha256": "aacf7cb583325f98429ffb0f1be08a0938760bd2ab169b76d0f0196b8ab5e1d9"
+    },
+    "macos-aarch64-gpu": {
+      "file": "llama-b13523-bin-macos-arm64.tar.gz",
+      "sha256": "66414682d9c2cc6815ece5b824d95eb7733ba0ef131e06caa1e7be7fa318efcb"
+    },
+    "windows-x86_64-cpu": {
+      "file": "llama-b13523-bin-win-cpu-x64.zip",
+      "sha256": "73b79955ad6f384718c9456752e745209f7ddf0fd1600aa29d550a12301aa43e"
+    },
+    "windows-x86_64-gpu": {
+      "file": "llama-b13523-bin-win-vulkan-x64.zip",
+      "sha256": "6f2583e64c182300175528b444c16830eb3badf535404263049080f6cf25440a"
+    },
+    "windows-aarch64-cpu": {
+      "file": "llama-b13523-bin-win-cpu-arm64.zip",
+      "sha256": "4c33eb266c7714e06f956c74ceca5f5697fea3b7c141b64072db2e2dfe30c3e4"
+    },
+    "linux-x86_64-cuda13": {
+      "file": "llama-b13523-bin-ubuntu-cuda-13.5-x64.tar.gz",
+      "sha256": "8cbf3a17527d77cac63a7cc9f9f5f0b5d8909cb7e193a4f64395d015cbf8b0f9",
+      "runtime": {
+        "file": "cudart-llama-b13523-bin-ubuntu-cuda-13.5-x64.tar.gz",
+        "sha256": "2253eba807bf31756c8495e11d59aa60c0b031621912b590dcf72685699ff587"
+      },
+      "min_driver": 580
+    },
+    "linux-x86_64-cuda12": {
+      "file": "llama-b13523-bin-ubuntu-cuda-12.8-x64.tar.gz",
+      "sha256": "98a2bfd4c596848d59043d00c4c3777364280d1cb53dc1531d4d943890f0cb75",
+      "runtime": {
+        "file": "cudart-llama-b13523-bin-ubuntu-cuda-12.8-x64.tar.gz",
+        "sha256": "f03a7bd6f6be5cb3f145f982e4aec0dafe9ac80d17e7082623766199c564a18d"
+      },
+      "min_driver": 570
+    },
+    "linux-aarch64-cuda13": {
+      "file": "llama-b13523-bin-ubuntu-cuda-13.5-arm64.tar.gz",
+      "sha256": "0ffa3f402d9614d833d18d8dc83bdc8ed4f329b01196e0d54e9a4b4e788bce78",
+      "runtime": {
+        "file": "cudart-llama-b13523-bin-ubuntu-cuda-13.5-arm64.tar.gz",
+        "sha256": "50101a4e3e6201e1bb24d3af6ff39d0f529094a8521ed0292d64c14510bc84fb"
+      },
+      "min_driver": 580
+    },
+    "windows-x86_64-cuda13": {
+      "file": "llama-b13523-bin-win-cuda-13.5-x64.zip",
+      "sha256": "b05769cd70530d0181522bca93443e9b4350940518566c101f8297ef23830ab1",
+      "runtime": {
+        "file": "cudart-llama-bin-win-cuda-13.5-x64.zip",
+        "sha256": "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba"
+      },
+      "min_driver": 580
+    },
+    "windows-x86_64-cuda12": {
+      "file": "llama-b13523-bin-win-cuda-12.4-x64.zip",
+      "sha256": "a61637ba20b76c02e886e2a3de5c53751730c07c4f94139c01a2b0243c768e56",
+      "runtime": {
+        "file": "cudart-llama-bin-win-cuda-12.4-x64.zip",
+        "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"
+      },
+      "min_driver": 551
+    }
+  }
+}
