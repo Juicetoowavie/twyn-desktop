@@ -42,10 +42,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          pre=""; case "$GITHUB_REF_NAME" in *-*) pre="--prerelease";; esac
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || \
-            gh release create "$GITHUB_REF_NAME" --draft $pre --title "Twyn ${{ steps.version.outputs.version }}" --notes-file notes.md
+          pre=false; case "$GITHUB_REF_NAME" in *-*) pre=true;; esac
           id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .id" | head -1)
+          # Create it if it isn't there yet, taking its id from GitHub's answer.
+          if [ -z "$id" ]; then
+            id=$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" \
+              -f tag_name="$GITHUB_REF_NAME" -f name="Twyn ${{ steps.version.outputs.version }}" \
+              -F draft=true -F prerelease=$pre -F body=@notes.md --jq .id)
+          fi
+          test -n "$id" || { echo "Couldn't create or find the draft release"; exit 1; }
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
   terminal:
@@ -57,7 +62,7 @@ jobs:
           - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, name: linux-x86_64 }
           - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, name: linux-aarch64 }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x86_64, ext: .exe }
-          - { os: macos-14, target: aarch64-apple-darwin, name: macos-aarch64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, name: macos-aarch64 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -83,7 +88,7 @@ jobs:
       matrix:
         include:
           - { os: windows-latest, bundles: nsis }
-          - { os: macos-14, bundles: "app,dmg" }
+          - { os: macos-latest, bundles: "app,dmg" }
           - { os: ubuntu-22.04, bundles: "appimage,deb" }
     runs-on: ${{ matrix.os }}
     steps:
