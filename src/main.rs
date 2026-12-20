@@ -456,6 +456,8 @@ impl App {
         };
         persona::set_name(&self.model, &ob.name)?;
         self.set("model", &self.model)?;
+        self.uses = ob.uses();
+        self.set("uses", &models::Use::join(&self.uses))?;
         self.set("intro_seen", "1")?;
         self.screen = Screen::Home {
             selected: 0,

@@ -1,9 +1,9 @@
-//! First run: scan the machine, a dramatic welcome, the machine in plain words, then choose
-//! and name your twyn while it downloads. Drawn in twyn.chat's look whatever the app theme:
-//! black, cool silver, soft white bloom, and each twyn's own color.
+//! First run: scan the machine, a dramatic welcome, the machine in plain words, what it's for,
+//! then choose and name your twyn while it downloads. Drawn in twyn.chat's look whatever the
+//! app theme: black, cool silver, soft white bloom, and each twyn's own color.
 use crate::{
     hardware::Hardware,
-    models::{self, CatalogModel},
+    models::{self, CatalogModel, Use},
 };
 use ratatui::{
     prelude::*,
@@ -28,6 +28,7 @@ pub enum Stage {
     Scan,
     Welcome,
     Machine,
+    Uses,
     Choose,
     Name,
 }
@@ -35,8 +36,13 @@ pub enum Stage {
 pub struct Onboard {
     pub stage: Stage,
     since: Instant,
+    /// Which of `Use::ALL` the user ticked, and the row the cursor is on.
+    wanted: [bool; Use::ALL.len()],
+    cursor: usize,
     choices: Vec<CatalogModel>,
     recommended: String,
+    /// The class of computer this is ("mid"), from the all-round pick.
+    tier: String,
     pick: usize,
     pub name: String,
     /// The user gave a name and is waiting for their twyn to finish loading.
@@ -72,11 +78,62 @@ const SCAN_STEP: f32 = 0.75;
 const SCAN_HOLD: f32 = 1.8;
 const WELCOME_LEN: f32 = 6.2;
 const MACHINE_STEP: f32 = 1.1;
+const USES_STEP: f32 = 0.12;
 
 impl Onboard {
     pub fn new(hw: &Hardware) -> Self {
-        let mut choices = models::choices(hw, &[]);
-        let mut recommended = models::recommend(hw, &[]).id;
+        let mut ob = Onboard {
+            stage: Stage::Scan,
+            since: Instant::now(),
+            wanted: [false; Use::ALL.len()],
+            cursor: 0,
+            choices: vec![],
+            recommended: String::new(),
+            tier: models::recommend(hw, &[]).tier,
+            pick: 0,
+            name: String::new(),
+            named: false,
+        };
+        ob.offer(hw);
+        ob
+    }
+
+    /// What the user wants it for, in `Use::ALL` order.
+    pub fn uses(&self) -> Vec<Use> {
+        Use::ALL
+            .into_iter()
+            .zip(self.wanted)
+            .filter_map(|(u, on)| on.then_some(u))
+            .collect()
+    }
+
+    /// A twyn's "Good at" and "Less so" rows: the uses it's good at out of those ticked, or all
+    /// of them when none are, and the ticked ones it isn't. Chat goes without saying.
+    fn fit(&self, m: &CatalogModel) -> Vec<(&'static str, Vec<Use>)> {
+        let ticked: Vec<Use> = self
+            .uses()
+            .into_iter()
+            .filter(|&u| u != Use::Chat)
+            .collect();
+        let (good, weak): (Vec<Use>, Vec<Use>) = if ticked.is_empty() {
+            let all = Use::ALL
+                .into_iter()
+                .filter(|&u| u != Use::Chat && m.good_at(u));
+            (all.collect(), vec![])
+        } else {
+            ticked.into_iter().partition(|&u| m.good_at(u))
+        };
+        [("Good at", good), ("Less so", weak)]
+            .into_iter()
+            .filter(|(_, u)| !u.is_empty())
+            .collect()
+    }
+
+    /// The twyns to choose from, for this machine and the uses ticked so far.
+    fn offer(&mut self, hw: &Hardware) {
+        let uses = self.uses();
+        let mut choices = models::choices(hw, &uses);
+        let mut recommended = models::recommend(hw, &uses).id;
         // A model the user already runs comes first: ready now, nothing to download.
         if let Some(f) = crate::servers::best() {
             // Don't also offer a download of the very model they already run.
@@ -95,19 +152,12 @@ impl Onboard {
             recommended = f.id.clone();
             choices.insert(0, crate::servers::as_choice(&f));
         }
-        let pick = choices
+        self.pick = choices
             .iter()
             .position(|m| m.id == recommended)
             .unwrap_or(0);
-        Onboard {
-            stage: Stage::Scan,
-            since: Instant::now(),
-            choices,
-            recommended,
-            pick,
-            name: String::new(),
-            named: false,
-        }
+        self.choices = choices;
+        self.recommended = recommended;
     }
 
     fn t(&self) -> f32 {
@@ -157,13 +207,33 @@ impl Onboard {
             Stage::Machine => {
                 let all_shown = self.t() > hw.plain().len() as f32 * MACHINE_STEP + 0.3;
                 if all_shown {
-                    self.go(Stage::Choose);
+                    self.go(Stage::Uses);
                 } else {
                     // Show every line at once.
                     self.since -= std::time::Duration::from_secs(30);
                 }
             }
+            Stage::Uses => match key {
+                K::Up | K::BackTab => {
+                    self.cursor = (self.cursor + Use::ALL.len() - 1) % Use::ALL.len()
+                }
+                K::Down | K::Tab => self.cursor = (self.cursor + 1) % Use::ALL.len(),
+                K::Char(' ') => self.wanted[self.cursor] = !self.wanted[self.cursor],
+                K::Char(c @ '1'..='9') => {
+                    let i = c as usize - '1' as usize;
+                    if let Some(on) = self.wanted.get_mut(i) {
+                        *on = !*on;
+                        self.cursor = i;
+                    }
+                }
+                K::Enter => {
+                    self.offer(hw);
+                    self.go(Stage::Choose);
+                }
+                _ => {}
+            },
             Stage::Choose => match key {
+                K::Esc => self.go(Stage::Uses),
                 K::Left | K::Up | K::BackTab => {
                     self.pick = (self.pick + self.choices.len() - 1) % self.choices.len().max(1)
                 }
@@ -210,6 +280,7 @@ impl Onboard {
             Stage::Scan => self.scan(f, area, view.hw),
             Stage::Welcome => self.welcome(f, area),
             Stage::Machine => self.machine(f, area, view.hw),
+            Stage::Uses => self.asking(f, area),
             Stage::Choose => self.choose(f, area, view.hw),
             Stage::Name => self.naming(f, area, view),
         }
@@ -344,7 +415,7 @@ impl Onboard {
             let n = self.choices.len();
             let a = ((t - end) / 0.6).min(1.0);
             let pulse = 0.75 + 0.25 * ((t - end) * 3.0).sin();
-            let tier = models::recommend(hw, &[]).tier;
+            let tier = &self.tier;
             if !tier.is_empty() {
                 lines.push(
                     Line::from(vec![
@@ -361,10 +432,8 @@ impl Onboard {
                 );
             }
             lines.push(
-                Line::from(
-                    format!("Twyn found {n} twyns that fit. Choose yours.").fg(mix(BG, WHITE, a)),
-                )
-                .centered(),
+                Line::from(format!("Twyn found {n} twyns that fit.").fg(mix(BG, WHITE, a)))
+                    .centered(),
             );
             lines.push(Line::default());
             lines.push(Line::from("enter ›".fg(mix(BG, DIM, a * pulse))).centered());
@@ -372,13 +441,85 @@ impl Onboard {
         f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), r);
     }
 
-    // ── 4. Choose your twyn ──────────────────────────────────────────────────
+    // ── 4. What it's for ─────────────────────────────────────────────────────
+
+    fn asking(&self, f: &mut Frame, area: Rect) {
+        let t = self.t();
+        let fade = |at: f32| ((t - at) / 0.5).clamp(0.0, 1.0);
+        let rows = Use::ALL.len() as u16;
+        let r = centered(area, area.width.min(70), rows + 8);
+        let [head, list, _, foot] = Layout::vertical([
+            Constraint::Length(4),
+            Constraint::Length(rows),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .areas(r);
+        f.render_widget(
+            Paragraph::new(vec![
+                Line::from("what it's for".fg(mix(BG, DIM, fade(0.0)))),
+                Line::default(),
+                Line::from(
+                    "What will you mostly use your twyn for?"
+                        .fg(mix(BG, WHITE, fade(0.3)))
+                        .bold(),
+                ),
+            ])
+            .centered(),
+            head,
+        );
+        // Like the machine's lines, the answers come in one after another.
+        let items: Vec<Line> = Use::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(i, u)| {
+                let a = fade(0.6 + i as f32 * USES_STEP);
+                let (here, on) = (i == self.cursor, self.wanted[i]);
+                Line::from(vec![
+                    if here { "› " } else { "  " }.fg(mix(BG, WHITE, a)),
+                    if on { "● " } else { "○ " }.fg(mix(BG, if on { WHITE } else { DIM }, a)),
+                    u.label()
+                        .fg(mix(BG, if here || on { WHITE } else { SILVER }, a)),
+                ])
+            })
+            .collect();
+        // A left-aligned list, centered as a block.
+        let w = Use::ALL
+            .iter()
+            .map(|u| u.label().chars().count() as u16 + 4)
+            .max()
+            .unwrap_or(0)
+            .min(list.width);
+        let list = Rect {
+            x: list.x + (list.width - w) / 2,
+            width: w,
+            ..list
+        };
+        f.render_widget(Paragraph::new(items), list);
+        let after = fade(0.6 + rows as f32 * USES_STEP);
+        f.render_widget(
+            Paragraph::new("Pick any, or none for a good all-rounder.".fg(mix(BG, DIM, after)))
+                .centered(),
+            foot,
+        );
+        let hint = "↑ ↓  move   ·   space  pick   ·   enter  continue";
+        f.render_widget(
+            Paragraph::new(hint.fg(DIM)).centered(),
+            Rect {
+                y: area.bottom().saturating_sub(1),
+                height: 1,
+                ..area
+            },
+        );
+    }
+
+    // ── 5. Choose your twyn ──────────────────────────────────────────────────
 
     fn choose(&self, f: &mut Frame, area: Rect, hw: &Hardware) {
         let t = self.t();
         let width = area.width.min(104);
         let r = centered(area, width, area.height.min(36));
-        let [head, _, stage, names, _, info] = Layout::vertical([
+        let [head, gap, stage, names, _, info] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(12.min(r.height.saturating_sub(14).max(6))),
@@ -391,6 +532,14 @@ impl Onboard {
             Paragraph::new("choose your twyn".fg(WHITE).bold()).centered(),
             head,
         );
+        let uses = self.uses();
+        if !uses.is_empty() {
+            let words: Vec<&str> = uses.iter().map(|u| u.words()).collect();
+            f.render_widget(
+                Paragraph::new(format!("for {}", models::and_list(&words)).fg(DIM)).centered(),
+                gap,
+            );
+        }
         f.render_widget(
             Paragraph::new(Line::from(vec![
                 "m ".fg(DIM),
@@ -457,7 +606,7 @@ impl Onboard {
         if let Some(m) = self.chosen() {
             self.details(f, info, m, hw);
         }
-        let hint = "← →  look around   ·   enter  choose";
+        let hint = "← →  look around   ·   enter  choose   ·   esc  back";
         f.render_widget(
             Paragraph::new(hint.fg(DIM)).centered(),
             Rect {
@@ -546,12 +695,20 @@ impl Onboard {
                 format!("  {what}").fg(DIM),
             ]));
         }
+        // What it's good at, measured against what was asked for, in the same columns.
+        for (name, uses) in self.fit(m) {
+            let words: Vec<&str> = uses.iter().map(|u| u.words()).collect();
+            lines.push(Line::from(vec![
+                format!("{name:<11}").fg(WHITE),
+                models::and_list(&words).fg(DIM),
+            ]));
+        }
         lines.push(Line::default());
         lines.push(Line::from(m.sources.clone().fg(FAINT.lighten()).italic()));
         f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), r);
     }
 
-    // ── 5. Name it while it downloads ────────────────────────────────────────
+    // ── 6. Name it while it downloads ────────────────────────────────────────
 
     fn naming(&self, f: &mut Frame, area: Rect, view: &View) {
         let t = self.t();
@@ -992,4 +1149,64 @@ impl Lighten for Color {
     fn lighten(self) -> Color {
         mix(self, SILVER, 0.25)
     }
+}
+
+#[test]
+fn ticking_uses_changes_the_offer() {
+    use crossterm::event::KeyCode as K;
+    let hw = Hardware {
+        ram_gb: 15.5,
+        cores: 8,
+        physical_cores: 8,
+        avx2: true,
+        ..Default::default()
+    };
+    let mut ob = Onboard::new(&hw);
+    ob.stage = Stage::Uses;
+    assert!(ob.uses().is_empty());
+    // Tick "Coding" by number, untick and tick it again with the cursor and space.
+    ob.key(K::Char('2'), &hw);
+    ob.key(K::Char(' '), &hw);
+    ob.key(K::Char(' '), &hw);
+    assert_eq!(ob.uses(), vec![Use::Coding]);
+    ob.key(K::Enter, &hw);
+    assert_eq!(ob.stage, Stage::Choose);
+    assert_eq!(ob.recommended, models::recommend(&hw, &[Use::Coding]).id);
+    assert_eq!(
+        ob.chosen().map(|m| m.id.clone()),
+        Some(ob.recommended.clone())
+    );
+    // Esc goes back to change the answer.
+    ob.key(K::Esc, &hw);
+    assert_eq!(ob.stage, Stage::Uses);
+}
+
+#[test]
+fn fit_rows_follow_what_was_ticked() {
+    let hw = Hardware {
+        ram_gb: 15.5,
+        cores: 8,
+        physical_cores: 8,
+        avx2: true,
+        ..Default::default()
+    };
+    let mut ob = Onboard::new(&hw);
+    let coder = models::catalog()
+        .into_iter()
+        .find(|m| m.good_at(Use::Coding) && !m.good_at(Use::Documents))
+        .expect("a coder without a long context");
+    // Nothing ticked: what it's good at, and no gaps.
+    assert!(ob.fit(&coder).iter().all(|(row, _)| *row == "Good at"));
+    // Ticked: what it's good at out of those, and what it isn't.
+    ob.wanted = Use::ALL.map(|u| matches!(u, Use::Coding | Use::Documents));
+    assert_eq!(
+        ob.fit(&coder),
+        vec![
+            ("Good at", vec![Use::Coding]),
+            ("Less so", vec![Use::Documents])
+        ]
+    );
+    // Chat goes without saying.
+    ob.wanted = Use::ALL.map(|u| u == Use::Chat);
+    assert!(ob.fit(&coder).iter().all(|(_, u)| !u.contains(&Use::Chat)));
 }

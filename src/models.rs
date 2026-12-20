@@ -54,7 +54,7 @@ impl Use {
         }
     }
     /// How it reads in a sentence: "picked for coding and writing".
-    fn words(self) -> &'static str {
+    pub fn words(self) -> &'static str {
         match self {
             Use::Chat => "everyday chat",
             Use::Coding => "coding",
@@ -84,7 +84,7 @@ impl Use {
 }
 
 /// "a", "a and b", "a, b and c".
-fn and_list(words: &[&str]) -> String {
+pub fn and_list(words: &[&str]) -> String {
     match words {
         [] => String::new(),
         [one] => (*one).to_string(),
