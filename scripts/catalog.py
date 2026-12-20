@@ -40,10 +40,12 @@ TIERS = ["tiny", "small", "mid", "high", "ultimate"]
 # Each comes from the maker's model card (the entry's "card"), by these rules:
 #   coding     the card names coding as a core strength, or reports LiveCodeBench v6 or
 #              SWE-bench Verified at 50 or more
+#   math       the card names math as a primary use, or reports AIME, HMMT or MATH-Vision
+#              at 70 or more
 #   writing    the card names creative writing or creative text as a strength or intended use
 #   languages  the card claims 100 or more languages
 # "chat" fits every model and "documents" follows the context length, so neither is listed.
-USES = ["coding", "writing", "languages"]
+USES = ["coding", "math", "writing", "languages"]
 # Things a chat template has no business containing: Python internals, imports, network.
 TEMPLATE_RED_FLAGS = [
     "__class__", "__globals__", "__builtins__", "__subclasses__", "__import__", "__init__",

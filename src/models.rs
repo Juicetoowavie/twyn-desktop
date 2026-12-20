@@ -16,15 +16,17 @@ use std::path::{Path, PathBuf};
 pub enum Use {
     Chat,
     Coding,
+    Math,
     Writing,
     Documents,
     Languages,
 }
 
 impl Use {
-    pub const ALL: [Use; 5] = [
+    pub const ALL: [Use; 6] = [
         Use::Chat,
         Use::Coding,
+        Use::Math,
         Use::Writing,
         Use::Documents,
         Use::Languages,
@@ -32,12 +34,13 @@ impl Use {
     /// The uses a catalog entry lists under `strengths`, each vouched for by the maker's model
     /// card. The others are worked out: every model chats, and long documents need a long
     /// context.
-    pub const LISTED: [Use; 3] = [Use::Coding, Use::Writing, Use::Languages];
+    pub const LISTED: [Use; 4] = [Use::Coding, Use::Math, Use::Writing, Use::Languages];
     /// The name used in settings and on the command line.
     pub fn key(self) -> &'static str {
         match self {
             Use::Chat => "chat",
             Use::Coding => "coding",
+            Use::Math => "math",
             Use::Writing => "writing",
             Use::Documents => "documents",
             Use::Languages => "languages",
@@ -48,6 +51,7 @@ impl Use {
         match self {
             Use::Chat => "Questions and everyday chat",
             Use::Coding => "Coding",
+            Use::Math => "Math and problem solving",
             Use::Writing => "Writing and editing",
             Use::Documents => "Reading long documents",
             Use::Languages => "Languages other than English",
@@ -58,6 +62,7 @@ impl Use {
         match self {
             Use::Chat => "everyday chat",
             Use::Coding => "coding",
+            Use::Math => "math",
             Use::Writing => "writing",
             Use::Documents => "long documents",
             Use::Languages => "other languages",
@@ -954,6 +959,6 @@ fn the_reason_is_plain_and_honest() {
     // With nothing asked, it lists what the model is good at, but not chat: they all chat.
     assert_eq!(
         strengths_words(&laptop, &m, &[]),
-        "Good at coding, long documents and other languages."
+        "Good at coding, math, long documents and other languages."
     );
 }
