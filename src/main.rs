@@ -1338,7 +1338,7 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
         match app.screen {
             Screen::Onboard => onboard_key(&mut app, &http, k.code)?,
             Screen::Settings => {
-                let action = settings::key(&mut app.settings, &app.model, k.code);
+                let action = settings::key(&mut app.settings, &app.model, &app.uses, k.code);
                 match action {
                     settings::Action::None => {}
                     settings::Action::Home => app.go_home()?,
@@ -1348,6 +1348,16 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
                         app.set("theme", name)?;
                     }
                     settings::Action::Models => app.open_models(None),
+                    settings::Action::Uses(uses) => {
+                        app.set("uses", &models::Use::join(&uses))?;
+                        app.uses = uses;
+                        let best = models::recommend(&app.hw, &app.uses);
+                        app.settings.note = if best.id == app.model {
+                            format!("Saved. {} still suits it best.", best.label)
+                        } else {
+                            format!("Saved. Model now recommends {} for this.", best.label)
+                        };
+                    }
                     settings::Action::Report => {
                         let (path, copied) = report::send(None);
                         app.settings.note = format!(

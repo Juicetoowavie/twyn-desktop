@@ -1,7 +1,10 @@
-//! Settings (your twyn's name, model, theme, your Me page, What's new, and the danger zone)
+//! Settings (your twyn's name, model, what it's for, theme, your Me page, What's new, and the
+//! danger zone)
 //! and the Me page editor. Everything they change lives on this computer.
 use crate::{
-    App, changelog, models, persona,
+    App, changelog,
+    models::{self, Use},
+    persona,
     ui::{self, centered, frost, th},
 };
 use crossterm::event::{KeyCode as K, KeyEvent, KeyModifiers};
@@ -16,6 +19,8 @@ pub struct State {
     pub selected: usize,
     /// Renaming your twyn: the name being typed.
     pub renaming: Option<String>,
+    /// Changing what Twyn is for: the row the cursor is on, and which uses are picked.
+    pub picking: Option<(usize, [bool; Use::ALL.len()])>,
     /// Factory reset asked for: what has been typed to confirm.
     pub confirm: Option<String>,
     pub note: String,
@@ -29,6 +34,7 @@ pub struct State {
 enum Row {
     Name,
     Model,
+    Uses,
     Theme,
     Me,
     WhatsNew,
@@ -36,9 +42,10 @@ enum Row {
     Report,
     Reset,
 }
-const ROWS: [Row; 8] = [
+const ROWS: [Row; 9] = [
     Row::Name,
     Row::Model,
+    Row::Uses,
     Row::Theme,
     Row::Me,
     Row::WhatsNew,
@@ -53,6 +60,8 @@ pub enum Action {
     None,
     Home,
     Models,
+    /// Save what Twyn is mostly for, which steers the recommended model.
+    Uses(Vec<Use>),
     Me,
     Theme(&'static str),
     /// Open a ready-to-send feedback email to the project.
@@ -62,7 +71,7 @@ pub enum Action {
     FactoryReset,
 }
 
-pub fn key(s: &mut State, model: &str, code: K) -> Action {
+pub fn key(s: &mut State, model: &str, uses: &[Use], code: K) -> Action {
     if let Some(offset) = &mut s.whats_new {
         let max = s.whats_new_max.get();
         let page = 10;
@@ -91,6 +100,26 @@ pub fn key(s: &mut State, model: &str, code: K) -> Action {
                 return Action::FactoryReset;
             }
             K::Char(c) if typed.len() < 12 => typed.push(c.to_ascii_uppercase()),
+            _ => {}
+        }
+        return Action::None;
+    }
+    if let Some((cursor, picked)) = &mut s.picking {
+        let n = Use::ALL.len();
+        match code {
+            K::Esc => s.picking = None,
+            K::Up => *cursor = (*cursor + n - 1) % n,
+            K::Down => *cursor = (*cursor + 1) % n,
+            K::Char(' ') => picked[*cursor] = !picked[*cursor],
+            K::Enter => {
+                let chosen = Use::ALL
+                    .into_iter()
+                    .zip(*picked)
+                    .filter_map(|(u, on)| on.then_some(u))
+                    .collect();
+                s.picking = None;
+                return Action::Uses(chosen);
+            }
             _ => {}
         }
         return Action::None;
@@ -141,6 +170,10 @@ pub fn key(s: &mut State, model: &str, code: K) -> Action {
                 Action::None
             }
             Row::Model => Action::Models,
+            Row::Uses => {
+                s.picking = Some((0, Use::ALL.map(|u| uses.contains(&u))));
+                Action::None
+            }
             Row::Theme => cycle(1),
             Row::Me => Action::Me,
             Row::WhatsNew => {
@@ -177,6 +210,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
                 None => name.clone(),
             },
             Row::Model => model_label.clone(),
+            Row::Uses => describe_uses(&app.uses),
             Row::Theme => format!("‹ {} ›", ui::theme_name()),
             Row::Me => "your name, interests, what your twyns know".into(),
             Row::WhatsNew => format!("version {} · release notes", changelog::VERSION),
@@ -188,6 +222,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
     let label = |row: Row| match row {
         Row::Name => "Your twyn's name",
         Row::Model => "Model",
+        Row::Uses => "Mostly for",
         Row::Theme => "Theme",
         Row::Me => "Me",
         Row::WhatsNew => "What's new",
@@ -220,6 +255,21 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
             left.fg(tc).bold(),
             ui::fit(&value(*row), room).fg(if on { th().text } else { th().dim }),
         ]));
+        // Picking what it's for: the choices open up under the row, lined up with its value.
+        if let (Row::Uses, Some((cursor, picked))) = (row, &s.picking) {
+            for (j, u) in Use::ALL.into_iter().enumerate() {
+                let here = j == *cursor;
+                lines.push(Line::from(vec![
+                    format!("{:<20}{}", "", if here { "› " } else { "  " }).fg(th().accent),
+                    if picked[j] { "● " } else { "○ " }.fg(if picked[j] {
+                        th().accent
+                    } else {
+                        th().dim
+                    }),
+                    u.label().fg(if here { th().text } else { th().dim }),
+                ]));
+            }
+        }
     }
     lines.push(Line::default());
     if !s.note.is_empty() {
@@ -234,6 +284,8 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(lines), r);
     let hint = if s.renaming.is_some() {
         "type a name · Enter save · Esc cancel"
+    } else if s.picking.is_some() {
+        "↑↓ move · Space pick · Enter save · Esc cancel"
     } else {
         "↑↓ choose · Enter open · ←→ change theme · Esc home"
     };
@@ -241,6 +293,15 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
     if let Some(typed) = &s.confirm {
         confirm_card(f, area, typed);
     }
+}
+
+/// What Twyn is mostly for, as the Settings row shows it.
+fn describe_uses(uses: &[Use]) -> String {
+    if uses.is_empty() {
+        return "anything: a good all-rounder".into();
+    }
+    let words: Vec<&str> = uses.iter().map(|u| u.words()).collect();
+    models::and_list(&words)
 }
 
 /// Settings → What's new: the built-in changelog, scrollable, newest release first.
@@ -425,5 +486,46 @@ fn hint_line(f: &mut Frame, area: Rect, hint: &str) {
             height: 1,
             ..area
         },
+    );
+}
+
+#[test]
+fn changing_what_twyn_is_for() {
+    let mut s = State {
+        selected: ROWS.iter().position(|r| *r == Row::Uses).unwrap(),
+        ..Default::default()
+    };
+    // Opens on what's saved now.
+    assert!(matches!(
+        key(&mut s, "m", &[Use::Coding], K::Enter),
+        Action::None
+    ));
+    let (_, picked) = s.picking.unwrap();
+    assert_eq!(picked, Use::ALL.map(|u| u == Use::Coding));
+    // Move to writing, pick it, untick coding, save.
+    let writing = Use::ALL.iter().position(|u| *u == Use::Writing).unwrap();
+    let coding = Use::ALL.iter().position(|u| *u == Use::Coding).unwrap();
+    for _ in 0..writing {
+        key(&mut s, "m", &[], K::Down);
+    }
+    key(&mut s, "m", &[], K::Char(' '));
+    for _ in coding..writing {
+        key(&mut s, "m", &[], K::Up);
+    }
+    key(&mut s, "m", &[], K::Char(' '));
+    match key(&mut s, "m", &[], K::Enter) {
+        Action::Uses(u) => assert_eq!(u, vec![Use::Writing]),
+        _ => panic!("expected the uses to be saved"),
+    }
+    assert!(s.picking.is_none());
+    // Esc leaves without saving.
+    key(&mut s, "m", &[Use::Writing], K::Enter);
+    key(&mut s, "m", &[], K::Char(' '));
+    assert!(matches!(key(&mut s, "m", &[], K::Esc), Action::None));
+    assert!(s.picking.is_none());
+    assert_eq!(describe_uses(&[]), "anything: a good all-rounder");
+    assert_eq!(
+        describe_uses(&[Use::Coding, Use::Documents]),
+        "coding and long documents"
     );
 }
