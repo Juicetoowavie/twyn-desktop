@@ -36,6 +36,14 @@ TRUSTED = {
 MAKERS = {"Qwen", "google", "openai", "microsoft", "mistralai", "ibm-granite", "LiquidAI",
           "nvidia", "meta-llama", "deepseek-ai", "zai-org"}
 TIERS = ["tiny", "small", "mid", "high", "ultimate"]
+# What a model can be listed as especially good at; must match `Use::LISTED` in src/models.rs.
+# Each comes from the maker's model card (the entry's "card"), by these rules:
+#   coding     the card names coding as a core strength, or reports LiveCodeBench v6 or
+#              SWE-bench Verified at 50 or more
+#   writing    the card names creative writing or creative text as a strength or intended use
+#   languages  the card claims 100 or more languages
+# "chat" fits every model and "documents" follows the context length, so neither is listed.
+USES = ["coding", "writing", "languages"]
 # Things a chat template has no business containing: Python internals, imports, network.
 TEMPLATE_RED_FLAGS = [
     "__class__", "__globals__", "__builtins__", "__subclasses__", "__import__", "__init__",
@@ -83,6 +91,14 @@ def cmd_files(a):
     for f in tree(a.repo, d["sha"]):
         if f["path"].endswith(".gguf"):
             print(f"{f['path']:<70} {f['size'] / 1e9:7.2f} GB")
+
+
+def maker_card(repo, d):
+    """The maker's own model card: the official base model a GGUF was made from, else the repo."""
+    base = (d.get("cardData") or {}).get("base_model") or []
+    base = [base] if isinstance(base, str) else base
+    official = [b for b in base if b.split("/")[0] in MAKERS]
+    return f"https://huggingface.co/{(official or [repo])[0]}"
 
 
 def safety(repo, d, files):
@@ -149,6 +165,7 @@ def cmd_add(a):
         "arch": g.get("architecture"),
         "license": (d.get("cardData") or {}).get("license"),
         "repo": a.repo,
+        "card": maker_card(a.repo, d),
         "verified": str(date.today()),
     }
     if len(parts) > 1:
@@ -168,7 +185,7 @@ def cmd_add(a):
             "bytes": f["size"],
             "kind": a.draft_type,
         }
-    for k in ["title", "blurb", "shape", "color", "smarts", "sources"]:
+    for k in ["title", "blurb", "card", "strengths", "shape", "color", "smarts", "sources"]:
         v = getattr(a, k)
         if v is not None:
             entry[k] = v
@@ -177,7 +194,8 @@ def cmd_add(a):
     old = next((m for m in models if m["id"] == a.id), None)
     if old:
         # Keep what Twyn measured and the hand-written presentation unless replaced.
-        for k in ["tool_score", "title", "blurb", "shape", "color", "smarts", "sources", "draft"]:
+        for k in ["tool_score", "title", "blurb", "card", "strengths", "shape", "color", "smarts",
+                  "sources", "draft"]:
             if k in old and k not in entry:
                 entry[k] = old[k]
         models[models.index(old)] = entry
@@ -260,6 +278,14 @@ def cmd_score(a):
     print(f"{a.id}: tool_score {m['tool_score']}")
 
 
+def uses(s):
+    out = [u.strip() for u in s.split(",") if u.strip()]
+    bad = [u for u in out if u not in USES]
+    if bad:
+        raise argparse.ArgumentTypeError(f"unknown {bad}; choose from {USES}")
+    return out
+
+
 def write(models):
     order = {t: i for i, t in enumerate(TIERS)}
     models.sort(key=lambda m: (order.get(m.get("tier"), 0), m["bytes"]))
@@ -281,7 +307,11 @@ def main():
     f.add_argument("--active", type=float, help="active parameters in billions (mixture-of-experts)")
     for k in ["title", "blurb", "shape", "color", "sources"]:
         f.add_argument(f"--{k}")
+    f.add_argument("--card", help="the maker's model card, the source of --strengths "
+                   "(default: the official base model's page)")
     f.add_argument("--smarts", type=float)
+    f.add_argument("--strengths", type=uses,
+                   help=f"comma-separated, from: {','.join(USES)} (see the rules at USES)")
     f.add_argument("--draft", help="draft helper file (speculative decoding: same answers, faster)")
     f.add_argument("--draft-repo", help="repo of the draft file, if not the model's own")
     f.add_argument("--draft-type", default="draft-mtp", choices=["draft-mtp", "draft-dflash", "draft-eagle3"])

@@ -242,6 +242,8 @@ pub struct App {
     screen: Screen,
     /// The model Twyn runs. One at a time, so a small machine never holds two.
     model: String,
+    /// What the user said they'll mostly use Twyn for, which steers the recommended model.
+    uses: Vec<models::Use>,
     /// Installed models, best for this machine first.
     models: Vec<models::Installed>,
     run: Option<Run>,
@@ -335,6 +337,7 @@ fn load(db: Connection) -> Result<App> {
     };
     ui::set_theme(&get("theme").unwrap_or_default());
     let model = get("model").unwrap_or_default();
+    let uses = models::Use::parse_list(&get("uses").unwrap_or_default());
     let benches = db
         .prepare("SELECT k, v FROM kv WHERE k LIKE 'bench:%'")?
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
@@ -357,6 +360,7 @@ fn load(db: Connection) -> Result<App> {
         chats,
         screen,
         model,
+        uses,
         models: vec![],
         run: None,
         status: String::new(),
@@ -516,7 +520,7 @@ impl App {
 
     pub fn model_rows(&self) -> Vec<ModelRow> {
         let budget = self.hw.model_budget_gb();
-        let best = models::recommend(&self.hw).id;
+        let best = models::recommend(&self.hw, &self.uses).id;
         let mut rows: Vec<ModelRow> = models::catalog()
             .into_iter()
             .map(|m| ModelRow {
@@ -716,7 +720,7 @@ impl App {
         let pick = models::catalog()
             .into_iter()
             .find(|m| m.id == self.model)
-            .unwrap_or_else(|| models::recommend(&self.hw));
+            .unwrap_or_else(|| models::recommend(&self.hw, &self.uses));
         let model_label = local.as_ref().map_or(pick.label.clone(), |m| {
             models::catalog()
                 .into_iter()
@@ -1873,14 +1877,17 @@ async fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--hardware") {
         let hw = hardware::Hardware::detect();
-        let pick = models::recommend(&hw);
+        // `--for coding,writing` shows the pick for those uses.
+        let uses = models::Use::parse_list(&value("--for").unwrap_or_default());
+        let pick = models::recommend(&hw, &uses);
         println!(
-            "{}\nModel budget: {:.1} GB\nEngine: {}\nRecommended: {} ({:.1} GB download)",
+            "{}\nModel budget: {:.1} GB\nEngine: {}\nRecommended: {} ({:.1} GB download)\n{}",
             hw.summary(),
             hw.model_budget_gb(),
             if engine::uses_gpu(&hw) { "GPU" } else { "CPU" },
             pick.label,
-            pick.bytes as f64 / hardware::GB
+            pick.bytes as f64 / hardware::GB,
+            models::why(&hw, &pick, &uses)
         );
         return Ok(());
     }

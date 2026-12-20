@@ -9,6 +9,89 @@ use reqwest::Client;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
+/// What someone mainly wants their twyn for. The pick leans toward models that are good at it:
+/// see `CatalogModel::good_at`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Use {
+    Chat,
+    Coding,
+    Writing,
+    Documents,
+    Languages,
+}
+
+impl Use {
+    pub const ALL: [Use; 5] = [
+        Use::Chat,
+        Use::Coding,
+        Use::Writing,
+        Use::Documents,
+        Use::Languages,
+    ];
+    /// The uses a catalog entry lists under `strengths`, each vouched for by the maker's model
+    /// card. The others are worked out: every model chats, and long documents need a long
+    /// context.
+    pub const LISTED: [Use; 3] = [Use::Coding, Use::Writing, Use::Languages];
+    /// The name used in settings and on the command line.
+    pub fn key(self) -> &'static str {
+        match self {
+            Use::Chat => "chat",
+            Use::Coding => "coding",
+            Use::Writing => "writing",
+            Use::Documents => "documents",
+            Use::Languages => "languages",
+        }
+    }
+    /// How it's asked in setup.
+    pub fn label(self) -> &'static str {
+        match self {
+            Use::Chat => "Questions and everyday chat",
+            Use::Coding => "Coding",
+            Use::Writing => "Writing and editing",
+            Use::Documents => "Reading long documents",
+            Use::Languages => "Languages other than English",
+        }
+    }
+    /// How it reads in a sentence: "picked for coding and writing".
+    fn words(self) -> &'static str {
+        match self {
+            Use::Chat => "everyday chat",
+            Use::Coding => "coding",
+            Use::Writing => "writing",
+            Use::Documents => "long documents",
+            Use::Languages => "other languages",
+        }
+    }
+    /// Uses from a comma-separated list such as "coding,writing". Unknown words are skipped,
+    /// so an old or hand-edited setting can't stop Twyn from starting.
+    pub fn parse_list(s: &str) -> Vec<Use> {
+        let mut out: Vec<Use> = vec![];
+        for word in s.split(',').map(str::trim) {
+            if let Some(u) = Use::ALL
+                .into_iter()
+                .find(|u| u.key().eq_ignore_ascii_case(word))
+                && !out.contains(&u)
+            {
+                out.push(u);
+            }
+        }
+        out
+    }
+    pub fn join(uses: &[Use]) -> String {
+        uses.iter().map(|u| u.key()).collect::<Vec<_>>().join(",")
+    }
+}
+
+/// "a", "a and b", "a, b and c".
+fn and_list(words: &[&str]) -> String {
+    match words {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct CatalogModel {
     pub id: String,
@@ -50,6 +133,16 @@ pub struct CatalogModel {
     pub parts: Vec<Part>,
     /// A small helper that drafts ahead so answers arrive sooner (identical answers).
     pub draft: Option<DraftFile>,
+    /// What its maker's model card says it's especially good at: only `Use::LISTED` uses, by
+    /// the rules in scripts/catalog.py.
+    #[serde(default)]
+    pub strengths: Vec<Use>,
+    /// The maker's model card: where the strengths come from.
+    #[serde(default)]
+    pub card: String,
+    /// The longest context it was trained for, in tokens.
+    #[serde(default)]
+    pub context: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -93,6 +186,19 @@ impl CatalogModel {
             self.bytes as f64 / GB * 1.6
         };
         (params * params * self.active_share()).sqrt()
+    }
+    /// Whether it's good at a use: every model chats, long documents need a long context, and
+    /// the rest is what its maker's model card vouches for.
+    pub fn good_at(&self, u: Use) -> bool {
+        match u {
+            Use::Chat => true,
+            Use::Documents => self.context >= LONG_CONTEXT,
+            _ => self.strengths.contains(&u),
+        }
+    }
+    /// The uses it's good at, out of those wanted.
+    pub fn matches(&self, uses: &[Use]) -> Vec<Use> {
+        uses.iter().copied().filter(|&u| self.good_at(u)).collect()
     }
     /// The share of the model that does the work for each word.
     pub fn active_share(&self) -> f64 {
@@ -361,9 +467,31 @@ pub fn estimate(hw: &Hardware, m: &CatalogModel) -> Option<f64> {
 /// Slower than this (about six words a second) feels broken in a chat.
 const MIN_SPEED: f64 = 8.0;
 
-/// How good a choice a model is for this machine: capability (effective size, corrected by
-/// Twyn's own measured tool score), a bit for speed, a bit against a huge first download.
-fn score(hw: &Hardware, m: &CatalogModel) -> Option<f64> {
+/// How much a model that's good at everything wanted gains over one that's good at none of
+/// it. About the step from a 4B to an 8B model: enough to choose the right specialist among
+/// models that fit, never enough to pick one that doesn't fit or is too slow (those are
+/// filtered out before scoring).
+const FIT_BONUS: f64 = 0.6;
+
+/// Context that holds a long report or a short book at once (256k tokens).
+const LONG_CONTEXT: u64 = 262_144;
+
+/// The bonus for how many of the wanted uses a model is good at. Every model chats, so only
+/// the other uses tell models apart. Square root: being good at one of two wanted uses earns
+/// most of the bonus, so a model good at some of them beats an all-rounder good at none.
+fn fit(m: &CatalogModel, uses: &[Use]) -> f64 {
+    let telling = uses.iter().filter(|&&u| u != Use::Chat);
+    let (wanted, good) = telling.fold((0, 0), |(n, g), &u| (n + 1, g + usize::from(m.good_at(u))));
+    if wanted == 0 {
+        return 0.0;
+    }
+    FIT_BONUS * (good as f64 / wanted as f64).sqrt()
+}
+
+/// How good a choice a model is for this machine and these uses: capability (effective size,
+/// corrected by Twyn's own measured tool score), a bit for speed, a bit against a huge first
+/// download, and a bonus for being good at what the user wants.
+fn score(hw: &Hardware, m: &CatalogModel, uses: &[Use]) -> Option<f64> {
     let speed = estimate(hw, m)?;
     // What it knows grows with its full size; how well it thinks per word, with what's active.
     let params = if m.params > 0.0 {
@@ -379,17 +507,17 @@ fn score(hw: &Hardware, m: &CatalogModel) -> Option<f64> {
     // Past about 15 tokens a second it all feels instant; below 10 it starts to drag.
     let quick = (speed / 10.0).ln().clamp(-1.5, 0.4);
     let download = -0.15 * (m.bytes as f64 / GB / 10.0).ln().max(0.0);
-    Some(capability + measured + quick + download)
+    Some(capability + measured + quick + download + fit(m, uses))
 }
 
 /// The models this machine should be offered, best first: they fit, they're quick enough,
 /// they didn't fail Twyn's tests, and only the best file of each model is kept.
-fn ranked(hw: &Hardware) -> Vec<(f64, CatalogModel)> {
+fn ranked(hw: &Hardware, uses: &[Use]) -> Vec<(f64, CatalogModel)> {
     let mut list: Vec<(f64, CatalogModel)> = catalog()
         .into_iter()
         .filter(|m| m.tool_score.is_none_or(|t| t >= 0.75))
         .filter(|m| estimate(hw, m).is_some_and(|s| s >= MIN_SPEED))
-        .filter_map(|m| score(hw, &m).map(|s| (s, m)))
+        .filter_map(|m| score(hw, &m, uses).map(|s| (s, m)))
         .collect();
     list.sort_by(|a, b| b.0.total_cmp(&a.0));
     // One file per model: the fullest quality that's still fast, else the best scoring.
@@ -416,10 +544,11 @@ fn ranked(hw: &Hardware) -> Vec<(f64, CatalogModel)> {
     keep
 }
 
-/// The best model for this machine. Always returns one: when nothing is quick enough, the
-/// fastest that fits; when nothing fits, the smallest.
-pub fn recommend(hw: &Hardware) -> CatalogModel {
-    if let Some((_, m)) = ranked(hw).into_iter().next() {
+/// The best model for this machine and what it'll be used for (no uses: a good all-rounder).
+/// Always returns one: when nothing is quick enough, the fastest that fits; when nothing
+/// fits, the smallest.
+pub fn recommend(hw: &Hardware, uses: &[Use]) -> CatalogModel {
+    if let Some((_, m)) = ranked(hw, uses).into_iter().next() {
         return m;
     }
     let all = catalog();
@@ -438,9 +567,9 @@ pub fn recommend(hw: &Hardware) -> CatalogModel {
 
 /// Up to three models for a new user to pick from, smallest first. The recommended one is
 /// always among them.
-pub fn choices(hw: &Hardware) -> Vec<CatalogModel> {
-    let best = recommend(hw);
-    let mut pick: Vec<CatalogModel> = ranked(hw)
+pub fn choices(hw: &Hardware, uses: &[Use]) -> Vec<CatalogModel> {
+    let best = recommend(hw, uses);
+    let mut pick: Vec<CatalogModel> = ranked(hw, uses)
         .into_iter()
         .map(|(_, m)| m)
         .filter(|m| m.id != best.id)
@@ -449,6 +578,59 @@ pub fn choices(hw: &Hardware) -> Vec<CatalogModel> {
     pick.push(best);
     pick.sort_by_key(|m| m.bytes);
     pick
+}
+
+/// Why a model suits this computer and these uses, in a sentence or two of plain words.
+pub fn why(hw: &Hardware, m: &CatalogModel, uses: &[Use]) -> String {
+    let speed = match estimate(hw, m) {
+        Some(speed) if speed >= MIN_SPEED => format!(
+            "It fits your computer and writes about {:.0} words a second here.",
+            speed * 0.75
+        ),
+        Some(_) => "It fits your computer, but it will be slow here.".into(),
+        None => "It may not fit comfortably next to your other programs.".into(),
+    };
+    let fit = strengths_words(hw, m, uses);
+    if fit.is_empty() {
+        speed
+    } else {
+        format!("{fit} {speed}")
+    }
+}
+
+/// What a model is good at, measured against what's wanted (or all of it, when nothing is).
+fn strengths_words(hw: &Hardware, m: &CatalogModel, uses: &[Use]) -> String {
+    let mut out = vec![];
+    // With nothing asked, everything it's good at, leaving out chat, which every model does.
+    let good: Vec<&str> = if uses.is_empty() {
+        Use::ALL
+            .into_iter()
+            .filter(|&u| u != Use::Chat && m.good_at(u))
+            .map(Use::words)
+            .collect()
+    } else {
+        m.matches(uses).into_iter().map(Use::words).collect()
+    };
+    if !good.is_empty() {
+        out.push(format!("Good at {}.", and_list(&good)));
+    }
+    let weak: Vec<Use> = uses.iter().copied().filter(|&u| !m.good_at(u)).collect();
+    if !weak.is_empty() {
+        let words: Vec<&str> = weak.iter().map(|u| u.words()).collect();
+        // Say whether a better match exists here, so a gap isn't mistaken for a bad pick.
+        let anyone = ranked(hw, &[])
+            .iter()
+            .any(|(_, other)| !other.matches(&weak).is_empty());
+        out.push(if anyone {
+            format!("Not its strongest side: {}.", and_list(&words))
+        } else {
+            format!(
+                "None of the models that fit this computer is known for {}.",
+                and_list(&words)
+            )
+        });
+    }
+    out.join(" ")
 }
 
 /// Order installed models: tested ones that fit first (best score first), then the rest.
@@ -510,7 +692,7 @@ mod tests {
 
     #[test]
     fn potato_gets_a_model_that_fits() {
-        let m = recommend(&hw(4.0, None));
+        let m = recommend(&hw(4.0, None), &[]);
         assert!(
             needed_gb(m.bytes) <= hw(4.0, None).model_budget_gb(),
             "{m:?}"
@@ -520,15 +702,15 @@ mod tests {
     #[test]
     fn tiny_machine_still_gets_the_smallest() {
         let smallest = catalog().into_iter().min_by_key(|m| m.bytes).unwrap();
-        assert_eq!(recommend(&hw(1.0, None)).id, smallest.id);
+        assert_eq!(recommend(&hw(1.0, None), &[]).id, smallest.id);
     }
 
     #[test]
     fn more_memory_never_picks_a_worse_model() {
         // Bigger machines get models at least as capable, and never one that failed Twyn's tests.
-        let small = recommend(&hw(4.0, None));
+        let small = recommend(&hw(4.0, None), &[]);
         for big in [hw(16.0, None), hw(8.0, Some(24.0))] {
-            let pick = recommend(&big);
+            let pick = recommend(&big, &[]);
             assert!(pick.params >= small.params, "{}", pick.id);
             assert!(pick.tool_score.is_none_or(|t| t >= 0.75));
         }
@@ -560,9 +742,9 @@ fn onboarding_offers_only_capable_twyns() {
         physical_cores: 2,
         ..Default::default()
     };
-    let ids: Vec<String> = choices(&hw).into_iter().map(|m| m.id).collect();
+    let ids: Vec<String> = choices(&hw, &[]).into_iter().map(|m| m.id).collect();
     assert!(!ids.contains(&"qwen3-0.6b".to_string()), "{ids:?}");
-    assert!(ids.contains(&recommend(&hw).id));
+    assert!(ids.contains(&recommend(&hw, &[]).id));
 }
 
 #[cfg(test)]
@@ -607,8 +789,8 @@ fn offers_by_machine() {
         ),
     ];
     for (name, hw) in &machines {
-        let best = recommend(hw);
-        let offered: Vec<String> = choices(hw)
+        let best = recommend(hw, &[]);
+        let offered: Vec<String> = choices(hw, &[])
             .iter()
             .map(|m| {
                 format!(
@@ -621,16 +803,157 @@ fn offers_by_machine() {
             .collect();
         println!("{name:<26} {}", offered.join("  ·  "));
         assert!(!offered.is_empty());
-        assert!(choices(hw).iter().any(|m| m.id == best.id));
+        assert!(choices(hw, &[]).iter().any(|m| m.id == best.id));
     }
     // Small machines keep small, tested twyns; big ones get big ones.
-    assert!(choices(&machines[0].1).iter().all(|m| m.tier == "tiny"));
+    assert!(
+        choices(&machines[0].1, &[])
+            .iter()
+            .all(|m| m.tier == "tiny")
+    );
     // Nothing offered would crowd out the user's own programs.
     let mid = &machines[4].1;
-    assert!(!choices(mid).iter().any(|m| m.id == "gpt-oss-120b"));
+    assert!(!choices(mid, &[]).iter().any(|m| m.id == "gpt-oss-120b"));
     assert!(
-        choices(&machines[6].1)
+        choices(&machines[6].1, &[])
             .iter()
             .all(|m| m.bytes as f64 / GB > 10.0)
+    );
+}
+
+#[test]
+fn uses_parse_leniently_and_round_trip() {
+    assert_eq!(
+        Use::parse_list(" Coding,writing,,poetry,coding "),
+        vec![Use::Coding, Use::Writing]
+    );
+    assert!(Use::parse_list("").is_empty());
+    let all = Use::ALL.to_vec();
+    assert_eq!(Use::parse_list(&Use::join(&all)), all);
+}
+
+#[test]
+fn strengths_come_from_the_makers_card() {
+    for m in catalog() {
+        assert!(
+            m.strengths.iter().all(|u| Use::LISTED.contains(u)),
+            "{}: chat and documents are worked out, not listed",
+            m.id
+        );
+        assert!(m.card.starts_with("https://"), "{} has no model card", m.id);
+        assert!(m.context > 0, "{} has no context length", m.id);
+    }
+    // Every use has at least one tested model that's good at it.
+    for u in Use::ALL {
+        assert!(
+            catalog()
+                .iter()
+                .any(|m| m.good_at(u) && m.tool_score.is_some_and(|t| t >= 0.75)),
+            "{u:?}"
+        );
+    }
+}
+
+#[test]
+fn uses_steer_the_pick_but_never_past_the_hardware() {
+    let machines = [
+        machine(3.8, false, None),
+        machine(15.5, true, None),
+        machine(15.5, true, Some(("RTX 4060", Some(8.0)))),
+        machine(62.0, true, Some(("RTX 5090", Some(32.0)))),
+        machine(119.0, true, Some(("NVIDIA GB10", None))),
+    ];
+    for hw in &machines {
+        let allowed: Vec<String> = ranked(hw, &[]).into_iter().map(|(_, m)| m.id).collect();
+        for u in Use::ALL {
+            let pick = recommend(hw, &[u]);
+            // Only models that already fit and are quick enough can win.
+            assert!(allowed.contains(&pick.id), "{u:?}: {}", pick.id);
+            // When a model good at it is on offer and at least as capable, it wins.
+            let best_any = recommend(hw, &[]);
+            if best_any.good_at(u) {
+                assert_eq!(pick.id, best_any.id, "{u:?}");
+            }
+            assert!(choices(hw, &[u]).iter().any(|m| m.id == pick.id));
+        }
+    }
+    // On a laptop where an all-rounder wins by default, asking for something it isn't
+    // known for picks a model that is.
+    let laptop = &machines[1];
+    let usual = recommend(laptop, &[]);
+    let missing: Vec<Use> = Use::ALL
+        .into_iter()
+        .filter(|&u| !usual.good_at(u))
+        .collect();
+    assert!(!missing.is_empty(), "{}", usual.id);
+    for u in missing {
+        assert!(recommend(laptop, &[u]).good_at(u), "{u:?}");
+    }
+    // A model good at one of two wanted uses beats one good at neither.
+    let both = [Use::Coding, Use::Documents];
+    assert!(!recommend(laptop, &both).matches(&both).is_empty());
+    assert!(recommend(laptop, &[Use::Documents]).good_at(Use::Documents));
+    // Chat is something every model does: asking for it changes nothing.
+    for hw in &machines {
+        assert_eq!(recommend(hw, &[Use::Chat]).id, recommend(hw, &[]).id);
+        assert_eq!(
+            recommend(hw, &[Use::Chat, Use::Coding]).id,
+            recommend(hw, &[Use::Coding]).id
+        );
+    }
+}
+
+#[test]
+fn long_documents_never_trade_down_to_less_room() {
+    // Asking for long documents never swaps the usual pick for one that holds less text.
+    for hw in [
+        machine(3.8, false, None),
+        machine(7.6, true, None),
+        machine(15.5, true, None),
+        machine(15.5, true, Some(("RTX 4060", Some(8.0)))),
+        machine(31.0, true, Some(("RTX 3090", Some(24.0)))),
+        machine(62.0, true, Some(("RTX 5090", Some(32.0)))),
+    ] {
+        let usual = recommend(&hw, &[]);
+        let docs = recommend(&hw, &[Use::Documents]);
+        assert!(
+            docs.context >= usual.context,
+            "{} → {} ({} < {})",
+            usual.id,
+            docs.id,
+            docs.context,
+            usual.context
+        );
+    }
+}
+
+#[test]
+fn the_reason_is_plain_and_honest() {
+    let laptop = machine(15.5, true, None);
+    let m = catalog()
+        .into_iter()
+        .find(|m| m.id == "qwen3.5-4b")
+        .unwrap();
+    let why_coding = why(&laptop, &m, &[Use::Coding]);
+    assert!(why_coding.starts_with("Good at coding."), "{why_coding}");
+    assert!(why_coding.contains("words a second"), "{why_coding}");
+    // A gap is named, not hidden.
+    let why_writing = why(&laptop, &m, &[Use::Coding, Use::Writing]);
+    assert!(
+        why_writing.contains("Not its strongest side: writing."),
+        "{why_writing}"
+    );
+    // On a small machine where nothing that fits is known for coding, it says so.
+    let old = machine(3.8, false, None);
+    let small = recommend(&old, &[Use::Coding]);
+    assert!(
+        why(&old, &small, &[Use::Coding]).contains("None of the models that fit"),
+        "{}",
+        why(&old, &small, &[Use::Coding])
+    );
+    // With nothing asked, it lists what the model is good at, but not chat: they all chat.
+    assert_eq!(
+        strengths_words(&laptop, &m, &[]),
+        "Good at coding, long documents and other languages."
     );
 }

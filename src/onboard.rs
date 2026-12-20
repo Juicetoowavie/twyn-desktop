@@ -75,8 +75,8 @@ const MACHINE_STEP: f32 = 1.1;
 
 impl Onboard {
     pub fn new(hw: &Hardware) -> Self {
-        let mut choices = models::choices(hw);
-        let mut recommended = models::recommend(hw).id;
+        let mut choices = models::choices(hw, &[]);
+        let mut recommended = models::recommend(hw, &[]).id;
         // A model the user already runs comes first: ready now, nothing to download.
         if let Some(f) = crate::servers::best() {
             // Don't also offer a download of the very model they already run.
@@ -344,7 +344,7 @@ impl Onboard {
             let n = self.choices.len();
             let a = ((t - end) / 0.6).min(1.0);
             let pulse = 0.75 + 0.25 * ((t - end) * 3.0).sin();
-            let tier = models::recommend(hw).tier;
+            let tier = models::recommend(hw, &[]).tier;
             if !tier.is_empty() {
                 lines.push(
                     Line::from(vec![
