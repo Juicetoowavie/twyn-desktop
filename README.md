@@ -18,7 +18,7 @@ Twyn is an AI assistant that runs on your own computer, in your terminal. It pic
 | Platform | Status |
 | --- | --- |
 | Linux x86_64 | Developed and tested here |
-| Linux ARM64 | Should work; not yet tested |
+| Linux ARM64 | Tested on a DGX Spark |
 | Windows x64 | Experimental, not yet tested on real machines |
 | macOS Apple Silicon | Experimental, not yet tested |
 | macOS Intel | Not supported yet |
@@ -27,7 +27,15 @@ Twyn picks the fastest engine your computer can run: CUDA on NVIDIA graphics car
 
 ## Install
 
-Prebuilt downloads are not published yet. To build from source you need a recent stable [Rust](https://rustup.rs):
+Prebuilt builds are on the [releases page](https://github.com/realvitali/twyn-desktop/releases), with SHA-256 checksums in `SHA256SUMS`:
+
+| Platform | Download |
+| --- | --- |
+| Linux x86_64 | `twyn-0.0.1-alpha-linux-x86_64` |
+| Linux ARM64 | `twyn-0.0.1-alpha-linux-aarch64` |
+| Windows x64 | `twyn-0.0.1-alpha-windows-x86_64.exe` |
+
+Download the file for your computer, make it executable (`chmod +x`) and run it. To build from source you need a recent stable [Rust](https://rustup.rs):
 
 ```sh
 git clone https://github.com/realvitali/twyn-desktop
