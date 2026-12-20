@@ -4,6 +4,18 @@ Twyn is an AI assistant that runs on your own computer, in your terminal. It pic
 
 **Status: early alpha.** Expect rough edges and keep backups of anything important.
 
+## Download
+
+| On | Download |
+| --- | --- |
+| **Windows** | **[Download Twyn for Windows](https://github.com/realvitali/twyn-desktop/releases/latest/download/Twyn-Windows.exe)** |
+| **Mac** (M1 or newer) | **[Download Twyn for Mac](https://github.com/realvitali/twyn-desktop/releases/latest/download/Twyn-Mac.dmg)** |
+| **Linux** | **[Pick the right one for your Linux](docs/LINUX.md)** |
+
+Open the file and follow the steps. The first time, your computer warns that Twyn isn't from a known publisher (it isn't paid-signed yet): on Windows click **More info → Run anyway**; on a Mac, drag Twyn to Applications, then right-click it and choose **Open**. Twyn updates itself after that.
+
+Prefer the terminal? [Windows](https://github.com/realvitali/twyn-desktop/releases/latest/download/Twyn-Terminal-Windows.exe) · [Mac](https://github.com/realvitali/twyn-desktop/releases/latest/download/Twyn-Terminal-Mac) · [Linux](docs/LINUX.md#prefer-the-terminal)
+
 ## What it does
 
 - **Runs on the computer you have.** Twyn scans your memory, processor and graphics card and suggests models that will run at a usable speed, from 4 GB laptops to workstations.

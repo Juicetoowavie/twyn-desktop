@@ -42,7 +42,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          pre=false; case "$GITHUB_REF_NAME" in *-*) pre=true;; esac
+          # Not marked as a pre-release even for alpha versions (the version says so): only the
+          # latest full release answers the README's permanent .../releases/latest/download links.
+          pre=false
           id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .id" | head -1)
           # Create it if it isn't there yet, taking its id from GitHub's answer.
           if [ -z "$id" ]; then
@@ -138,3 +140,19 @@ jobs:
           cd ../desktop && npm ci
           npx tauri signer sign ../SHA256SUMS
           cd .. && gh release upload "$GITHUB_REF_NAME" SHA256SUMS SHA256SUMS.sig --clobber
+      - name: Copies with names that never change, for the README's download links
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${{ needs.check.outputs.version }}"
+          cd files
+          cp "Twyn_${v}_x64-setup.exe" Twyn-Windows.exe
+          cp "Twyn_${v}_aarch64.dmg" Twyn-Mac.dmg
+          cp "Twyn_${v}_amd64.AppImage" Twyn-Linux.AppImage
+          cp "Twyn_${v}_amd64.deb" Twyn-Linux.deb
+          cp "twyn-${v}-windows-x86_64.exe" Twyn-Terminal-Windows.exe
+          cp "twyn-${v}-macos-aarch64" Twyn-Terminal-Mac
+          cp "twyn-${v}-linux-x86_64" Twyn-Terminal-Linux-x86_64
+          cp "twyn-${v}-linux-aarch64" Twyn-Terminal-Linux-arm64
+          gh release upload "$GITHUB_REF_NAME" Twyn-Windows.exe Twyn-Mac.dmg Twyn-Linux.AppImage Twyn-Linux.deb \
+            Twyn-Terminal-Windows.exe Twyn-Terminal-Mac Twyn-Terminal-Linux-x86_64 Twyn-Terminal-Linux-arm64 --clobber
