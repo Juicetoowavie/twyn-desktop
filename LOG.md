@@ -41,3 +41,4 @@
 2026-12-21 13:11 | Twyn (web, local) | Integrated contributor PR #2 for byte-stable Unicode HTML stripping and its regression test.
 2026-12-21 13:22 | Twyn (desktop, local) | Removed preset-specific names from Worldpapers context while preserving relative object locations.
 2026-12-21 13:22 | Twyn (development, local) | Kept local tooling out of source control, shortened development notes and excluded the work log from Git archives.
+2026-12-21 13:36 | Twyn (research, local) | Compared Twyn, OpenClaw and Hermes agent workflows in local research notes, an interactive HTML map and a Markdown report; excluded those paths from staging.
