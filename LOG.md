@@ -18,3 +18,5 @@
 2026-12-21 08:53 | Twyn (desktop, local) | Matched update film labels to Settings and added native migration, restart and Lockdown checks for desktop platforms.
 2026-12-21 11:44 | Twyn (desktop, local) | Shared model readiness with the Cinnamon companion on its existing mirror heartbeat so minimized windows retain the correct light.
 2026-12-21 11:52 | Twyn (agent, local) | Kept tool success separate from output text, removed copied history receipts and checked unsupported completion claims against current-turn tool outcomes.
+2026-12-21 11:55 | Twyn (development, local) | Added a loopback development dashboard with Git activity, optional GitHub checks, a local task board, real interface previews and update playback.
+2026-12-21 11:55 | Twyn (development, local) | Enabled the local Studio user service and initialized its separate checklist with review and verification tasks.
