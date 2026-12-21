@@ -7,6 +7,26 @@ for (const script of ["spin", "glass"]) {
 }
 const { Spin, WakeLight } = vm.runInContext("({Spin, WakeLight})", context);
 {
+  const fallback = vm.createContext({
+    window: {addEventListener(){}, removeEventListener(){}},
+    visuals: {lite:true}, reducedMotion:false,
+  });
+  vm.runInContext(fs.readFileSync(require.resolve("../ui/glass.js"), "utf8"), fallback);
+  let attempts = 0, drawn;
+  const fresh = {};
+  const broken = {
+    classList: {contains:()=>true},
+    getContext() { attempts++; throw Error("Fixture WebGL failure"); },
+    cloneNode:()=>fresh, replaceWith(node){ assert.equal(node, fresh); },
+  };
+  fallback.twynWords = () => ({remove(){}});
+  fallback.animateGlass = canvas => { drawn = canvas; return {stop(){}}; };
+  const body = fallback.glass(broken);
+  assert.equal(attempts, 1);
+  assert.equal(drawn, fresh);
+  body.stop();
+}
+{
   const spin = new Spin({chat:true});
   const {mirrorPose, syncSpin} = context;
   const frames=[];

@@ -225,7 +225,8 @@ const AXIS = new THREE.Vector3(0, 1, 0);
  * glass.js). Returns the same controls as the lightweight glass, plus activity(kind, text).
  */
 export function character(canvas, { shape = "icosahedron", color = "#9fe0ff", words, wake, film = false } = {}) {
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, premultipliedAlpha: true });
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true,
+    premultipliedAlpha: true, failIfMajorPerformanceCaveat: true });
   renderer.setPixelRatio(film ? 1 : Math.min(devicePixelRatio || 1, 1.6));
   renderer.setClearColor(0x000000, 0);
   const scene = new THREE.Scene();

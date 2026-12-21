@@ -5,9 +5,10 @@ use serde_json::{Value, json};
 use tauri::Emitter;
 
 #[tauri::command]
-fn boot(window: tauri::WebviewWindow) -> Value {
+async fn boot(window: tauri::WebviewWindow) -> Value {
     eprintln!("Fixture boot");
     window.emit("ready", "fixture").unwrap();
+    eprintln!("Fixture ready emitted");
     look_now()
 }
 
@@ -18,6 +19,7 @@ fn look_now() -> Value {
 
 #[tauri::command]
 fn chats() -> Value {
+    eprintln!("Loading fixture history");
     json!([{"id":1,"title":"Fixture","updated":1}])
 }
 

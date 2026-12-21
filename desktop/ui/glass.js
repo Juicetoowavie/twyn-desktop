@@ -296,15 +296,18 @@ function animateGlass(canvas, speed, draw, dispose, wake) {
   };
 }
 
+function flatGlass(canvas, { shape = "icosahedron", color = "#9fe0ff", speed = 0.6, wake }) {
+  return animateGlass(canvas, speed, (yaw, pitch, breath, light) =>
+    drawSolid(canvas, shape, yaw, "#e8edf2", color, 1, pitch, light, wake ? Math.min(1, breath + light) : 1), null, wake);
+}
+
 function lightweightGlass(canvas, { shape = "icosahedron", color = "#9fe0ff", speed = 0.6, zoom = 1, wake } = {}) {
   // The silhouette is inside the fragment shader, not at a triangle boundary.
   // Supersample the small chat canvas instead of multisampling the full quad.
   const chat = canvas.classList.contains("twyn-glass");
-  const gl = canvas.getContext("webgl", { premultipliedAlpha: true, antialias: false, alpha: true });
-  if (!gl) {
-    return animateGlass(canvas, speed, (yaw, pitch, breath, light) =>
-      drawSolid(canvas, shape, yaw, "#e8edf2", color, 1, pitch, light, wake ? Math.min(1, breath + light) : 1), null, wake);
-  }
+  const gl = canvas.getContext("webgl", { premultipliedAlpha: true, antialias: false, alpha: true,
+    failIfMajorPerformanceCaveat: true });
+  if (!gl) return flatGlass(canvas, {shape, color, speed, wake});
   const compile = (type, src) => {
     const s = gl.createShader(type);
     gl.shaderSource(s, src);
@@ -446,9 +449,8 @@ function twynWords(host) {
   };
 }
 
-// The chat twyn uses the world's glass (character.js). Performance mode, the setup screens,
-// and any failure to start it use the lightweight glass above, which keeps its shape and
-// shows only the words.
+// Chat uses the world's glass, performance mode uses the lighter shader, and
+// a broken graphics context falls back to a 2D canvas.
 let characterFactory = window.twynCharacter || null;
 window.addEventListener("twyn-character-ready", () => { characterFactory = window.twynCharacter || null; });
 
@@ -479,7 +481,9 @@ function glass(canvas, options = {}) {
       canvas.replaceWith(fresh);
       canvas = fresh;
       usingWorld = false;
-      current = lightweightGlass(canvas, options);
+      // A failed shader can leave the canvas bound to a broken WebGL context.
+      // Never retry the same failing shader while opening the chat.
+      current = flatGlass(canvas, options);
     }
     if (doing) activity(...doing);
   }

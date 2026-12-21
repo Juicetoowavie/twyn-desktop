@@ -68,3 +68,6 @@
 2026-12-21 14:43 | Twyn (tests, local) | Enabled the TEST overlay in the native keyboard fixture and exercised padding clicks, selection, streaming, restart and migration with disposable profiles.
 2026-12-21 14:48 | Twyn (tests, local) | Replaced fixed startup timing and click coordinates with Ready and hit-target checks in a private D-Bus session for Linux CI.
 2026-12-21 15:00 | Twyn (tests, local) | Added fixture startup diagnostics and software compositing for virtual displays, and allowed cold packaged launches to complete the first chat write before shutdown.
+2026-12-21 15:12 | Twyn (desktop, local) | Kept chat available on graphics errors and switched to a fresh 2D canvas when WebGL fails or reports a major performance caveat.
+2026-12-21 15:12 | Twyn (tests, local) | Tested a throwing WebGL context and kept keyboard and package checks independently observable before any artifact upload.
+2026-12-21 15:13 | Twyn (tests, local) | Matched the asynchronous desktop boot command in the keyboard fixture and traced Ready delivery and history loading.

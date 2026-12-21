@@ -560,8 +560,14 @@ function showLook(look) {
   // A fresh canvas: a WebGL canvas can't be reused once its context is released.
   const old = $(".chat-dock .twyn-glass"), canvas = h("canvas", { class: "twyn-glass", "aria-hidden": "true" });
   old.replaceWith(canvas);
-  state.body = glass(canvas, { shape: look.shape, color: look.color, speed: .34, zoom: 0.75 });
-  state.body.engine(state.engine);
+  state.body = null;
+  try {
+    state.body = glass(canvas, { shape: look.shape, color: look.color, speed: .34, zoom: 0.75 });
+    state.body.engine(state.engine);
+  } catch (e) {
+    invoke("ui_log", {message:`Chat graphics unavailable: ${e}`}).catch(() => {});
+    return;
+  }
   state.bodyKey = key;
   // A new body picks up what the old one was doing.
   const doing = state.doing;

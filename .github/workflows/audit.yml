@@ -51,9 +51,6 @@ jobs:
           if [[ "$RUNNER_OS-$RUNNER_ARCH" == Linux-ARM64 ]]; then scope=(-p twyn); fi
           cargo test --locked "${scope[@]}"
           cargo clippy --locked "${scope[@]}" --all-targets -- -D warnings
-      - name: Click back into ready chat, type during streaming and start a new chat
-        if: matrix.platform == 'linux-x86_64'
-        run: python scripts/test_ready_chat.py
       - name: Build release terminal
         env:
           TWYN_RELEASE_BUILD: "1"
@@ -74,6 +71,9 @@ jobs:
           prefix=()
           if [[ "$RUNNER_OS-$RUNNER_ARCH" == Linux-X64 ]]; then prefix=(xvfb-run -a); fi
           "${prefix[@]}" python scripts/check_packages.py stage ${{ matrix.platform }}
+      - name: Click back into ready chat, type during streaming and start a new chat
+        if: matrix.platform == 'linux-x86_64' && !cancelled()
+        run: python scripts/test_ready_chat.py
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v')
         with:
