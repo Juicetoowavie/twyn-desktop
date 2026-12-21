@@ -189,14 +189,13 @@ function tumble(turn, pitch) {
 
 // Both renderers advance from the last pose, even when the activity changes mid-turn.
 function animateGlass(canvas, speed, draw, dispose) {
-  let yaw = Math.random() * 6 * speed, pitch = yaw * 0.6 + 0.5;
+  const spin = new Spin({ base: speed });
   let activity = 0, target = 0, phase = 0, light = 0, flash = 0;
   let voice = 0, beat = 0, momentum = 0;
-  let vx = 0, vy = 0, drift = 1, drag = null, last = performance.now(), raf;
-  const events = new AbortController();
+  let last = performance.now(), raf;
   // How lit it is (its model asleep: nearly dark; waking: rising with real progress).
   let rest = 1, restTarget = 1;
-  const paint = () => draw(yaw, pitch, rest * (0.78 + 0.17 * activity + 0.12 * Math.sin(phase)), light);
+  const paint = () => draw(spin.yaw, spin.pitch, rest * (0.78 + 0.17 * activity + 0.12 * Math.sin(phase)), light);
 
   function frame(now) {
     // Performance mode: half the frames.
@@ -214,54 +213,13 @@ function animateGlass(canvas, speed, draw, dispose) {
     momentum += (2.8 * voice - momentum) * (1 - Math.exp(-dt * (voice > 0.2 ? 1.35 : 0.9)));
     voice *= Math.exp(-6 * dt);
     flash *= Math.exp(-3 * dt);
-    if (!drag) {
-      drift += (1 - drift) * (1 - Math.exp(-4 * dt));
-      const step = (speed * (1 + 0.3 * activity) + momentum) * drift * dt;
-      yaw += step + vx * dt;
-      pitch += step * 0.6 + vy * dt;
-      vx *= Math.exp(-4 * dt);
-      vy *= Math.exp(-4 * dt);
-    }
+    spin.step(dt, speed * 0.3 * activity + momentum);
     paint();
     if (!reducedMotion) raf = requestAnimationFrame(frame);
   }
-  if (canvas.classList.contains('twyn-glass')) {
-    const on = (type, fn) => canvas.addEventListener(type, fn, { signal: events.signal });
-    on('pointerdown', e => {
-      if (drag || e.button !== 0) return;
-      canvas.setPointerCapture(e.pointerId);
-      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, time: e.timeStamp, moved: false };
-      // Any touch at all lights it up and makes its sound (see sound.js), the moment it lands.
-      flash = 1;
-      if (reducedMotion) paint();
-      canvas.dispatchEvent(new CustomEvent("twyn-touch", { bubbles: true, detail: { x: e.clientX, y: e.clientY } }));
-      vx = vy = drift = 0;
-    });
-    on('pointermove', e => {
-      if (drag?.id !== e.pointerId) return;
-      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-      if (!drag.moved && Math.hypot(dx, dy) < 4) return;
-      const scale = Math.PI / Math.max(1, canvas.clientWidth);
-      yaw += dx * scale;
-      pitch += dy * scale;
-      const rate = scale * 1000 / Math.max(8, e.timeStamp - drag.time);
-      const velocity = d => Math.max(-7, Math.min(7, d * rate));
-      vx = velocity(dx);
-      vy = velocity(dy);
-      Object.assign(drag, { x: e.clientX, y: e.clientY, time: e.timeStamp, moved: true });
-      if (reducedMotion) paint();
-    });
-    function release(e) {
-      if (drag?.id !== e.pointerId) return;
-      if (e.type !== 'pointerup' || e.timeStamp - drag.time > 80) vx = vy = 0;
-      if (!drag.moved && e.type === 'pointerup') {
-        if (reducedMotion) { yaw += 0.35; paint(); }
-        else { vx = 5; vy = -2; }
-      }
-      drag = null;
-    }
-    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) on(type, release);
-  }
+  const detach = canvas.classList.contains("twyn-glass")
+    ? grabbable(canvas, spin, () => { flash = 1; }, reducedMotion ? paint : null)
+    : null;
   raf = requestAnimationFrame(frame);
   return {
     strike() { flash = 1; },
@@ -273,7 +231,7 @@ function animateGlass(canvas, speed, draw, dispose) {
     busy(on) { target = on ? 1 : 0; },
     /** How lit it is, 0 to 1 (its model asleep or waking). */
     rest(level) { restTarget = level; },
-    stop() { events.abort(); cancelAnimationFrame(raf); dispose?.(); },
+    stop() { detach?.(); cancelAnimationFrame(raf); dispose?.(); },
   };
 }
 

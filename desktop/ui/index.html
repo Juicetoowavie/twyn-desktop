@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Twyn</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="companion.css">
 </head>
 <body>
   <canvas id="stars" aria-hidden="true"></canvas>
@@ -39,7 +40,7 @@
       <button class="manual" id="manual">select manually (not recommended)</button>
     </div>
     <div class="stage" id="naming">
-      <canvas class="chosen-shape" width="300" height="300"></canvas>
+      <canvas class="chosen-shape twyn-glass" width="300" height="300"></canvas>
       <p class="dim" id="naming-title"></p>
       <form id="name-form" autocomplete="off">
         <input id="name-input" maxlength="24" placeholder="Name your twyn" aria-label="Your twyn's name">
@@ -56,36 +57,37 @@
 
   <!-- The app: chats on the left, the open page on the right. -->
   <section id="app" hidden>
-    <aside class="side">
+    <aside class="side" id="chats" aria-label="Chats and settings">
       <div class="brand">
         <span class="mark">◈</span><b>twyn</b><span class="sep">·</span><span class="twyn-name-side"></span>
-        <button class="icon collapse" id="collapse" title="Hide the sidebar (Ctrl+B)" aria-label="Hide the sidebar">«</button>
+        <button class="icon collapse" id="collapse" title="Hide chats (Ctrl+B)" aria-label="Hide chats"><svg viewBox="0 0 24 24"><path d="M11 6l-6 6 6 6M19 6l-6 6 6 6"/></svg></button>
       </div>
       <button class="new-chat" id="new-chat" title="New chat (Ctrl+N)">+&nbsp;&nbsp;New chat</button>
       <div class="side-links">
         <button class="nav" data-page="me">Me</button>
         <button class="nav" data-page="settings">Settings</button>
-        <button class="nav" aria-controls="debug" aria-expanded="false" title="Debug (Ctrl+D)">Debug</button>
       </div>
       <p class="recent">Recent</p>
       <nav class="chat-list" aria-label="Chats"></nav>
+      <button id="lockdown-status" class="nav" hidden>Lockdown · offline</button>
       <p class="status"><span class="dot"></span><span class="status-text"></span></p>
     </aside>
     <main>
-      <button class="icon expand" id="expand" title="Show the sidebar (Ctrl+B)" aria-label="Show the sidebar">
+      <button class="icon panel-open" id="expand" aria-controls="chats" aria-expanded="true" title="Show chats (Ctrl+B)" aria-label="Show chats">
         <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9.5 4.5v15"/></svg>
+      </button>
+      <button class="icon panel-open" id="expand-tools" aria-controls="debug" aria-expanded="false" aria-label="Show tools" title="Show tools">
+        <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M14.5 4.5v15"/></svg>
       </button>
       <div class="page" id="page-chat">
         <header class="chat-head">
-          <h2 class="twyn-name"></h2><span class="model-label"></span>
-          <button class="icon" aria-controls="debug" aria-expanded="false" aria-label="Debug" title="Debug (Ctrl+D)">
-            <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M14.5 4.5v15"/></svg>
-          </button>
+          <h2 class="twyn-name"></h2><span id="lockdown-mark" hidden>Lockdown</span><span id="auto-mark" hidden>auto</span>
         </header>
         <div class="messages" aria-live="polite"></div>
         <div class="chat-dock">
           <canvas class="twyn-glass" aria-hidden="true"></canvas>
           <form class="composer glass" id="composer">
+            <span id="memory-note" role="status" aria-atomic="true"></span>
             <textarea id="message" rows="1" placeholder="Message your twyn" aria-label="Message"></textarea>
             <button type="submit" class="send" id="send-btn" aria-label="Send">↑</button>
           </form>
@@ -102,12 +104,15 @@
         <div class="model-list"></div>
       </div>
     </main>
-    <aside id="debug" aria-label="Debug" inert>
+    <aside id="debug" aria-label="Tools" inert>
       <header>
-        <span class="dbg-title">Debug</span><span id="signal">idle</span>
-        <button class="icon" id="close-debug" aria-label="Close Debug" title="Close (Esc)">×</button>
+        <button class="icon collapse" id="close-debug" aria-label="Hide tools" title="Hide tools (Esc)"><svg viewBox="0 0 24 24"><path d="M5 6l6 6-6 6M13 6l6 6-6 6"/></svg></button>
+        <button class="icon" id="tab-abilities" aria-controls="abilities">Abilities</button>
+        <button class="icon" id="tab-debug" aria-controls="instruments" title="Debug (Ctrl+D)">Debug</button>
       </header>
-      <div class="instruments" tabindex="0">
+      <section id="abilities" hidden></section>
+      <div class="instruments" id="instruments" tabindex="0">
+        <span id="signal">idle</span>
         <div id="readings"></div>
         <details><summary>system</summary><div id="system-info"></div></details>
         <details><summary>activity log</summary><div class="log"></div></details>
@@ -119,6 +124,8 @@
   <div class="modal" id="ask" hidden>
     <form class="card glass" id="ask-form">
       <p class="small">your twyn asks first</p>
+      <h2 id="ask-summary"></h2>
+      <span id="ask-risk"></span>
       <pre class="ask-label"></pre>
       <input type="password" id="ask-password" placeholder="Your computer password" hidden autocomplete="off">
       <div class="row">
@@ -138,11 +145,16 @@
   </div>
 
   <script defer src="shapes.js"></script>
+  <script defer src="spin.js"></script>
   <script defer src="glass.js"></script>
   <script type="module" src="character.js"></script>
   <script defer src="sound.js"></script>
   <script defer src="text.js"></script>
   <script defer src="activity.js"></script>
+  <script defer src="film.js"></script>
+  <script defer src="tour.js"></script>
   <script defer src="app.js"></script>
+  <script defer src="abilities.js"></script>
+  <script defer src="companion.js"></script>
 </body>
 </html>

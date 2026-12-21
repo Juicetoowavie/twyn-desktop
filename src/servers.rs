@@ -65,6 +65,9 @@ pub fn remember(known: Vec<(String, String)>) {
 
 /// Remembered addresses for one app.
 pub fn known_for(app: &str) -> Vec<String> {
+    if crate::lockdown::enabled() {
+        return vec![];
+    }
     KNOWN
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -97,11 +100,13 @@ impl std::error::Error for Asleep {}
 /// Whether the model server at `url` answers right now (a waker holding the request while
 /// it starts the model doesn't count). Quick: gives up within a second.
 pub async fn answers(http: &Client, url: &str) -> bool {
-    http.get(format!("{url}/v1/models"))
-        .timeout(Duration::from_millis(1000))
-        .send()
-        .await
-        .is_ok_and(|r| r.status().is_success())
+    crate::lockdown::online(
+        http.get(format!("{url}/v1/models"))
+            .timeout(Duration::from_millis(1000))
+            .send(),
+    )
+    .await
+    .is_ok_and(|reply| reply.is_ok_and(|r| r.status().is_success()))
 }
 
 /// Whether something accepts connections at `url` right now (a server, or a waker that
@@ -111,16 +116,19 @@ pub async fn knock(url: &str) -> bool {
         return false;
     };
     matches!(
-        tokio::time::timeout(
+        crate::lockdown::online(tokio::time::timeout(
             Duration::from_millis(1500),
             tokio::net::TcpStream::connect(addr)
-        )
+        ))
         .await,
-        Ok(Ok(_))
+        Ok(Ok(Ok(_)))
     )
 }
 
 pub fn found() -> Vec<Found> {
+    if crate::lockdown::enabled() {
+        return vec![];
+    }
     FOUND.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
@@ -192,12 +200,15 @@ fn candidates() -> Vec<(String, &'static str)> {
 /// within a second. Models that run in someone else's cloud are skipped, since Twyn keeps
 /// conversations on this computer.
 pub async fn detect(http: &Client) -> Vec<Found> {
+    if crate::lockdown::enabled() {
+        return vec![];
+    }
     // All checks run at once; each gives up within a second.
     let checks: Vec<_> = candidates()
         .into_iter()
         .map(|(url, app)| {
             let http = http.clone();
-            tokio::spawn(async move {
+            tokio::spawn(crate::lockdown::online(async move {
                 let reply = http
                     .get(format!("{url}/v1/models"))
                     .timeout(Duration::from_millis(900))
@@ -207,12 +218,12 @@ pub async fn detect(http: &Client) -> Vec<Found> {
                 let v: Value = reply.error_for_status().ok()?.json().await.ok()?;
                 let running = running(&http, &url, app).await;
                 Some((url, app, v, running))
-            })
+            }))
         })
         .collect();
     let mut replies = vec![];
     for c in checks {
-        replies.push(c.await.ok().flatten());
+        replies.push(c.await.ok().and_then(Result::ok).flatten());
     }
     let mut out = vec![];
     for (url, app, v, running) in replies.into_iter().flatten() {
@@ -245,6 +256,9 @@ pub async fn detect(http: &Client) -> Vec<Found> {
             });
         }
     }
+    if crate::lockdown::enabled() {
+        return vec![];
+    }
     *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = out.clone();
     out
 }
@@ -260,6 +274,9 @@ pub fn best() -> Option<Found> {
 /// The models a server has loaded right now, and whether each sits entirely on the graphics
 /// card. Each app reports it its own way; an app that can't say reports nothing loaded.
 async fn running(http: &Client, url: &str, app: &str) -> Vec<(String, bool)> {
+    if crate::lockdown::enabled() {
+        return vec![];
+    }
     let get = |path: &str| {
         http.get(format!("{url}{path}"))
             .timeout(Duration::from_millis(900))

@@ -19,8 +19,8 @@ use tokio::{
     task::JoinHandle,
 };
 use twyn::{
-    changelog, checks, download, engine, hardware, intro, local, log_error, models, now, persona,
-    report, routines, sensors, servers, store, tools, update,
+    changelog, checks, download, engine, hardware, intro, local, lockdown, log_error, models, now,
+    persona, report, routines, sensors, servers, store, tools, update,
 };
 
 use store::Chat;
@@ -246,6 +246,7 @@ impl Updates {
     }
 }
 pub struct App {
+    locked: bool,
     onboard: Option<onboard::Onboard>,
     settings: settings::State,
     me: Option<tui_textarea::TextArea<'static>>,
@@ -288,9 +289,8 @@ fn load(db: Connection) -> Result<App> {
     let chats = store::chats(&db)?;
     let get = |k: &str| store::get(&db, k);
     let hw = hardware::Hardware::detect();
-    let onboard = get("intro_seen")
-        .is_none()
-        .then(|| onboard::Onboard::new(&hw));
+    let locked = lockdown::enabled();
+    let onboard = (!locked && get("intro_seen").is_none()).then(|| onboard::Onboard::new(&hw));
     let screen = if onboard.is_some() {
         Screen::Onboard
     } else {
@@ -301,6 +301,7 @@ fn load(db: Connection) -> Result<App> {
     };
     ui::set_theme(&get("theme").unwrap_or_default());
     let model = get("model").unwrap_or_default();
+    tools::load_auto(&db, &model);
     let benches = db
         .prepare("SELECT k, v FROM kv WHERE k LIKE 'bench:%'")?
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
@@ -313,6 +314,7 @@ fn load(db: Connection) -> Result<App> {
         })
         .collect();
     Ok(App {
+        locked,
         onboard,
         settings: Default::default(),
         me: None,
@@ -408,6 +410,7 @@ impl App {
         };
         persona::set_name(&self.model, &ob.name)?;
         self.set("model", &self.model)?;
+        twyn::tour::dismiss(&self.db)?;
         self.set("intro_seen", "1")?;
         self.screen = Screen::Home {
             selected: 0,
@@ -419,7 +422,29 @@ impl App {
     /// Chat commands: /home, /settings, /me, /models, /new.
     fn command(&mut self, i: usize) -> Result<()> {
         let cmd = self.chats[i].draft.trim().to_lowercase();
-        let known = ["/home", "/settings", "/me", "/models", "/new"];
+        let known = ["/home", "/settings", "/me", "/models", "/new", "/lockdown"];
+        if cmd.split_whitespace().next() == Some("/lockdown") {
+            let on = match cmd["/lockdown".len()..].trim() {
+                "" => !self.locked,
+                "on" => true,
+                "off" => false,
+                "status" => self.locked,
+                _ => {
+                    self.status = "Usage: /lockdown [on|off|status]".into();
+                    return Ok(());
+                }
+            };
+            self.chats[i].draft.clear();
+            self.persist_draft()?;
+            if on == self.locked {
+                self.status = format!("Lockdown is {}", if on { "on" } else { "off" });
+            } else {
+                self.go_home()?;
+                self.open_settings();
+                self.settings.lock_confirm = Some(on);
+            }
+            return Ok(());
+        }
         if !known.contains(&cmd.as_str()) {
             self.status = format!("Commands: {}", known.join(" "));
             return Ok(());
@@ -511,10 +536,21 @@ impl App {
                 });
             }
         }
+        if self.locked {
+            rows.retain(|r| r.installed && servers::app_of(&r.id).is_none());
+        }
         rows
     }
     fn use_model(&mut self, http: &reqwest::Client, id: &str) -> Result<()> {
+        if !lockdown::model_allowed(id) {
+            self.note = "Lockdown requires an installed Twyn model".into();
+            return Ok(());
+        }
         if self.model != id {
+            if !self.locked && tools::auto() {
+                tools::save_auto(&self.db, &self.model, false)?;
+                self.settings.auto_check = Some(false);
+            }
             self.model = id.to_string();
             self.set("model", id)?;
         }
@@ -570,6 +606,9 @@ impl App {
                             && matches!(self.screen, Screen::Models{selected,..} if self.model_rows().get(selected).is_some_and(|row|row.id==d.id))
                         {
                             self.use_model(http, &d.id)?;
+                            if self.settings.auto_check.is_some() {
+                                self.screen = Screen::Settings;
+                            }
                         } else {
                             self.note = format!(
                                 "{} installed · select it and press Enter to switch",
@@ -625,6 +664,9 @@ impl App {
     /// Rescan models on disk and make sure the chosen model is running.
     fn refresh(&mut self, http: &reqwest::Client) {
         self.models = models::rank(&self.hw, &models::installed());
+        if self.locked {
+            self.models.retain(|m| servers::app_of(&m.name).is_none());
+        }
         if !self.models.iter().any(|m| m.name == self.model) && servers::get(&self.model).is_none()
         {
             self.model = self
@@ -645,6 +687,11 @@ impl App {
     }
     /// Start (or restart) the engine with the chosen model, downloading whatever is missing.
     fn ensure_engine(&mut self, http: &reqwest::Client) {
+        if !lockdown::model_allowed(&self.model) {
+            self.status = "Lockdown needs an installed Twyn model and engine. See Settings.".into();
+            self.run = None;
+            return;
+        }
         if self.setup.is_some() || self.ready() {
             return;
         }
@@ -698,6 +745,7 @@ impl App {
             Ok(Ok(prepared)) => {
                 store::prepared(&self.db, &prepared)?;
                 self.model = prepared.server.model.clone();
+                tools::load_auto(&self.db, &self.model);
                 self.engine = Some(prepared.server);
                 self.models = models::rank(&self.hw, &models::installed());
                 self.status.clear();
@@ -967,11 +1015,16 @@ impl App {
                     }
                     local::reply::step(&mut run.text, &t);
                 }
-                Update::Ask { label, sudo, reply } => {
+                Update::Ask {
+                    label,
+                    explanation,
+                    sudo,
+                    reply,
+                } => {
                     // Reuse a password the user already typed this session.
                     let sudo = sudo && self.sudo_password.is_none();
                     run.ask = Some(Ask {
-                        label,
+                        label: format!("{} · {}\n{label}", explanation.level, explanation.summary),
                         sudo,
                         reply,
                         password: String::new(),
@@ -1046,12 +1099,32 @@ fn frame(t: &mut ratatui::DefaultTerminal, draw: impl FnOnce(&mut ratatui::Frame
 }
 
 async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
+    let mut tour = twyn::tour::pending(&app.db).then_some(0usize);
     let http = local::client()?;
     app.refresh(&http);
     if update::due(&app.db) {
         app.check_updates(&http, false);
     }
     loop {
+        let locked = lockdown::enabled();
+        if app.locked != locked {
+            app.cancel_work();
+            app.locked = locked;
+            app.settings.lock_confirm = None;
+            app.settings.auto_check = None;
+            app.routines = Default::default();
+            app.sudo_password = None;
+            app.onboard = None;
+            if matches!(app.screen, Screen::Onboard | Screen::Models { .. }) {
+                app.go_home()?;
+            }
+            if !locked {
+                servers::remember(store::known_servers(&app.db));
+                servers::detect(&http).await;
+                app.model = store::get(&app.db, "model").unwrap_or_default();
+            }
+            app.refresh(&http);
+        }
         app.update()?;
         app.poll_updates().await?;
         app.poll_engine(&http).await?;
@@ -1089,7 +1162,9 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
         } else {
             app.debug.telemetry = Default::default();
         }
-        if let (Screen::Onboard, Some(ob)) = (&app.screen, &app.onboard) {
+        if let Some(index) = tour {
+            frame(t, |f| ui::tour(f, index))?;
+        } else if let (Screen::Onboard, Some(ob)) = (&app.screen, &app.onboard) {
             let ready = app.engine.as_ref().is_some_and(|e| e.model == app.model);
             let error = if app.setup.is_none() && !ready {
                 app.status.as_str()
@@ -1106,7 +1181,8 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
         } else {
             frame(t, |f| ui::draw(f, &app))?;
         }
-        let busy = app.run.is_some()
+        let busy = (tour.is_some() && !ui::reduced_motion())
+            || app.run.is_some()
             || matches!(
                 app.updates,
                 Updates::Checking { .. } | Updates::Installing { .. }
@@ -1134,6 +1210,20 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         if ctrl && matches!(k.code, K::Char('q' | 'c')) {
             break;
+        }
+        if let Some(index) = tour {
+            match k.code {
+                K::Left | K::Backspace => tour = Some(index.saturating_sub(1)),
+                K::Right | K::Enter | K::Char(' ') if index + 1 < twyn::tour::SCENES.len() => {
+                    tour = Some(index + 1)
+                }
+                K::Right | K::Enter | K::Char(' ') | K::Esc => {
+                    twyn::tour::dismiss(&app.db)?;
+                    tour = None;
+                }
+                _ => {}
+            }
+            continue;
         }
         let onboarding = app.onboard.is_some();
         if !onboarding && (app.routines.open || app.routines.pending.is_some()) {
@@ -1169,7 +1259,17 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
                 _ => {}
             }
         }
+        if matches!(app.screen, Screen::Settings)
+            && app.settings.lock_confirm.is_some()
+            && (matches!(k.code, K::F(_)) || ctrl)
+        {
+            continue;
+        }
         if k.code == K::F(3) && app.run.is_none() && !onboarding {
+            if app.locked {
+                app.status = "Routines are paused in Lockdown".into();
+                continue;
+            }
             app.routines.open = true;
             app.routines.alert.clear();
             app.routines.refresh(&app.db)?;
@@ -1209,6 +1309,16 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
             Screen::Settings => {
                 let action = settings::key(&mut app.settings, &app.model, k.code);
                 match action {
+                    settings::Action::Research(forward) => {
+                        twyn::research::save(&app.db, twyn::research::current().cycle(forward))?
+                    }
+                    settings::Action::Replay => tour = Some(0),
+                    settings::Action::Lockdown(on) => {
+                        app.settings.note = match lockdown::set(on) {
+                            Ok(()) => format!("Lockdown is {}", if on { "on" } else { "off" }),
+                            Err(e) => format!("Couldn't save Lockdown: {e}"),
+                        };
+                    }
                     settings::Action::None => {}
                     settings::Action::Home => app.go_home()?,
                     settings::Action::Me => app.open_me(),
@@ -1217,6 +1327,7 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
                         app.set("theme", name)?;
                     }
                     settings::Action::Models => app.open_models(None),
+                    settings::Action::AutoMode(on) => tools::save_auto(&app.db, &app.model, on)?,
                     settings::Action::AutoUpdate => {
                         app.auto_update = !app.auto_update;
                         update::set_automatic(&app.db, app.auto_update)?;
@@ -1378,6 +1489,7 @@ fn onboard_key(app: &mut App, http: &reqwest::Client, key: K) -> Result<()> {
 /// Erase everything Twyn keeps (and only that), then start over as a brand-new user.
 /// Open a new GitHub issue in the browser, with the version filled in.
 fn open_feedback() -> Result<()> {
+    lockdown::require_online()?;
     let url = report::feedback_url();
     let mut cmd = if cfg!(target_os = "macos") {
         let mut c = std::process::Command::new("open");
@@ -1405,18 +1517,35 @@ fn open_feedback() -> Result<()> {
     Ok(())
 }
 
+impl App {
+    fn cancel_work(&mut self) {
+        if let Some(r) = self.run.take()
+            && let Some(t) = r.task
+        {
+            t.abort();
+        }
+        if let Some(s) = self.setup.take() {
+            s.task.abort();
+        }
+        if let Some(d) = self.download.take() {
+            d.task.abort();
+        }
+        if let Some(b) = self.bench.take() {
+            b.task.abort();
+        }
+        match std::mem::take(&mut self.updates) {
+            Updates::Checking { task, .. } => task.abort(),
+            Updates::Installing { task, .. } => task.abort(),
+            _ => {}
+        }
+        self.engine = None;
+        self.test_after_load = None;
+        self.greet_pending = false;
+    }
+}
+
 fn factory_reset(mut app: App) -> Result<App> {
-    if let Some(r) = app.run.take()
-        && let Some(t) = r.task
-    {
-        t.abort();
-    }
-    if let Some(s) = app.setup.take() {
-        s.task.abort();
-    }
-    if let Some(d) = app.download.take() {
-        d.task.abort();
-    }
+    app.cancel_work();
     // Stops the engine (it's killed when dropped) and closes the database.
     drop(app);
     store::erase_all()?;
@@ -1435,6 +1564,9 @@ fn models_key(
 ) -> Result<()> {
     let rows = app.model_rows();
     let Some(row) = rows.get(selected) else {
+        if key == K::Esc {
+            return app.go_home();
+        }
         app.screen = Screen::Models {
             selected: 0,
             back,
@@ -1444,6 +1576,10 @@ fn models_key(
     };
     let busy = app.run.is_some() || app.bench.is_some();
     let test = matches!(key, K::Char('t' | 'T'));
+    if test && app.locked {
+        app.note = "The model test requires tools paused in Lockdown".into();
+        return Ok(());
+    }
     let mut next = (selected, false);
     // Picking manually during onboarding: back to the three twyns, or on to naming.
     if app.onboard.is_some() {
@@ -1517,6 +1653,10 @@ fn models_key(
         }
         K::Enter => {
             app.use_model(http, &row.id)?;
+            if app.settings.auto_check.is_some() {
+                app.screen = Screen::Settings;
+                return Ok(());
+            }
             app.note = format!("Using {}", row.label);
         }
         K::Char('t' | 'T') => app.start_test(http, &row.id)?,
@@ -1633,11 +1773,18 @@ async fn main() -> Result<()> {
         report::explain("Twyn crashed. Sorry about that!", path, copied);
     });
     let args: Vec<String> = std::env::args().collect();
+    if matches!(
+        args.get(1).map(String::as_str),
+        Some("--lockdown" | "lockdown")
+    ) {
+        return cli::lockdown(&args[2..]);
+    }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "twyn {}\n\nA local AI assistant for your terminal.\n\nusage:\n  twyn                        open the app\n  twyn ask [--yes] [QUESTION] ask from a script or a pipe\n  twyn report                 save a problem report\n  twyn --version              print the version\n  twyn --help                 this text\n\nEnvironment:\n  TWYN_HOME        keep Twyn's data somewhere else\n  TWYN_CONTEXT     limit how much conversation it holds (tokens)\n  TWYN_ENGINE      force an engine: cuda13, cuda12, gpu or cpu\n  TWYN_NO_INSTALL  Windows: run without installing",
             changelog::VERSION
         );
+        println!("  twyn --lockdown on|off|status  set or check offline mode for both apps");
         return Ok(());
     }
     // Before anything else: no install, data folder, scan or download just to print this.
@@ -1699,8 +1846,10 @@ async fn main() -> Result<()> {
         db.execute("INSERT OR REPLACE INTO kv VALUES('theme', ?)", [&theme])?;
     }
     // Models the user already runs elsewhere (TabbyAPI, Ollama, LM Studio) can be used as is.
-    servers::remember(store::known_servers(&db));
-    servers::detect(&local::client()?).await;
+    if !lockdown::enabled() {
+        servers::remember(store::known_servers(&db));
+        servers::detect(&local::client()?).await;
+    }
     let mut app = load(db)?;
     if args.iter().any(|a| a == "--debug") && app.onboard.is_none() {
         app.new_chat()?;

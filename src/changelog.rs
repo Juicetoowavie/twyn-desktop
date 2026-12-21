@@ -9,8 +9,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const CHANGELOG: &str = include_str!("../CHANGELOG.md");
 
 /// The newest release: its heading (without "## ") and the notes under it.
-#[cfg(test)]
-fn newest() -> Option<(&'static str, &'static str)> {
+pub(crate) fn newest() -> Option<(&'static str, &'static str)> {
     let start = CHANGELOG.find("\n## ")? + 1;
     let rest = &CHANGELOG[start + 3..];
     let (heading, body) = rest.split_once('\n').unwrap_or((rest, ""));

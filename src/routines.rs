@@ -220,6 +220,7 @@ impl Proposal {
         format!("{when}\nAction: {}\nLabel: {}", self.action, self.message)
     }
     pub fn save(&self, db: &Connection, at: i64) -> Result<()> {
+        crate::lockdown::require_online()?;
         let t = trigger(&self.when)?;
         let due = if matches!(t, Trigger::Clock(_)) {
             next(&t, at)?
@@ -328,13 +329,16 @@ fn due(db: &mut Connection, at: i64, sample: &Sample) -> Result<Vec<Fired>> {
 }
 async fn summarize(at: Endpoint, stats: String) -> Result<String> {
     let v:Value=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(45)).build()?.post(format!("{}/v1/chat/completions",at.url)).bearer_auth(&at.key).json(&at.request(json!({"messages":[{"role":"user","content":format!("Explain these measurements in one short sentence without guessing totals: {stats}")}],"max_tokens":90,"temperature":0}))).send().await?.error_for_status()?.json().await?;
-    Ok(v["choices"][0]["message"]["content"]
-        .as_str()
-        .context("No summary")?
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(400)
-        .collect())
+    Ok(crate::local::prose(
+        v["choices"][0]["message"]["content"]
+            .as_str()
+            .context("No summary")?,
+        0,
+    )
+    .chars()
+    .filter(|c| !c.is_control())
+    .take(400)
+    .collect())
 }
 /// Runs due routines in the background, at most once a second.
 #[derive(Default)]
@@ -347,6 +351,12 @@ pub struct Ticker {
 impl Ticker {
     /// Run whatever is due. Returns true when something happened that the user should see.
     pub async fn tick(&mut self, db: &mut Connection, endpoint: Option<Endpoint>) -> Result<bool> {
+        if crate::lockdown::enabled() {
+            if let Some(task) = self.summary.take() {
+                task.abort();
+            }
+            return Ok(false);
+        }
         let at = now();
         if self.last == at {
             return Ok(false);
@@ -385,8 +395,9 @@ impl Ticker {
                 self.summary = Some(tokio::spawn(async move {
                     (
                         ids,
-                        summarize(ep, sample.text())
+                        crate::lockdown::online(summarize(ep, sample.text()))
                             .await
+                            .and_then(|v| v)
                             .unwrap_or_else(|_| "Summary unavailable".into()),
                     )
                 }));

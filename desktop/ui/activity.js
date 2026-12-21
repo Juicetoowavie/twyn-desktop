@@ -14,11 +14,12 @@ const symbols = {
 };
 
 function actionFor(label) {
+  label = label.replace(/^Ran without asking \(auto mode\): /, "");
   if (label.startsWith("Searched:")) return ["search", "Searching the web", "Searched the web"];
   if (label.startsWith("Opened ")) return ["page", "Reading a web page", "Read a web page"];
   if (label.startsWith("Run:")) return ["command", "Running a command", "Ran a command"];
   if (label.startsWith("Routine")) return ["clock", "Saving a routine", "Routine saved"];
-  if (label.startsWith("Remembered:")) return ["memory", "Saving a memory", "Memory saved"];
+  if (label.startsWith("Save to Me:") || label.startsWith("Remembered:")) return ["memory", "Saving a memory", "Memory saved"];
   const file = /^(Read|Write) (.+)/.exec(label);
   if (!file) return ["task", "Working", "Activity"];
   const name = file[2].replace(/ \(\d+ bytes\)$/, "").split(/[\\/]/).pop() || "a file";
@@ -53,6 +54,7 @@ function showActivity(row, lines, running, host = "") {
     if (errors.at(-1).startsWith("! ")) title = errors.at(-1).slice(2);
   }
   if (active) title = host ? `Reading ${host}` : doing;
+  if (starts.some(l => l.startsWith("› Ran without asking (auto mode):"))) title += " · auto";
   const summary = $("summary", row);
   if (row.dataset.step !== String(lines.length)) {
     row.dataset.step = String(lines.length);
@@ -77,7 +79,7 @@ function splitHistory(text) {
       lines[lines.length - 1] += `\n${line}`;
       continue;
     }
-    command = !fence && line.startsWith("› Run:");
+    command = !fence && /^› (?:Ran without asking \(auto mode\): )?Run:/.test(line);
     if (/^\s*(```|~~~)/.test(line)) fence = !fence;
     if (!fence && /^[›✓✗!] /.test(line)) lines.push(line);
     else words.push(line);

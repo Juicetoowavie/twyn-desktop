@@ -1,6 +1,6 @@
 # Twyn
 
-Twyn is an AI assistant that runs on your own computer, in your terminal. It picks a model that fits your hardware, downloads it, and can check your computer, work with your files and search the web for you, asking before it changes anything.
+Twyn is an AI assistant that runs on your own computer, on the desktop or in your terminal. It helps you pick a model that fits your hardware, check your computer, work with files and search the web. By default, it asks before running commands or writing files.
 
 **Status: early alpha.** Expect rough edges and keep backups of anything important.
 
@@ -93,7 +93,9 @@ Twyn keeps your chats, your Me page and your models on your computer. Some thing
 - **Web searches** send your search words to Exa, or to DuckDuckGo and Wikipedia if Exa is unavailable. Pages Twyn opens are fetched from the internet.
 - **Models served by another app** (Ollama, LM Studio, TabbyAPI) receive your messages and Me page wherever that app runs.
 
-Twyn reads files and lists folders without asking, except private places such as hidden folders and key files. After it has read your files during a task, it asks before sending anything to the internet. Commands and file writes always ask first.
+Twyn reads files and lists folders without asking, except private places such as hidden folders and key files. After reading a file during a task, it asks before using the web tools. Check the exact command before approving it: the short description can miss details.
+
+**Auto mode** in Settings lets the selected model write ordinary files and run a limited set of simple commands without asking. This can overwrite or delete files. Administrator commands, complex shell commands and private file requests still need approval. Changing models turns auto mode off until you confirm again.
 
 ## Where Twyn keeps things
 
@@ -117,7 +119,7 @@ Settings → Factory reset erases everything Twyn stored. Then remove the progra
 
 ## Models and licenses
 
-Twyn's own code is under the MIT license (see `LICENSE`). The desktop app bundles [three.js](https://threejs.org) (MIT, `desktop/ui/vendor/three/LICENSE`) the [Geist](https://vercel.com/font) font (SIL Open Font License, `desktop/ui/GEIST-LICENSE.txt`) and its own sound effects, made with [ElevenLabs](https://elevenlabs.io); the AI engine is [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT), downloaded on first use. Each model has its own license, shown on its Hugging Face page. Most are Apache-2.0, and some, like Liquid's LFM models, have their own terms.
+Twyn's own code is under the MIT license (see `LICENSE`). The desktop app bundles [three.js](https://threejs.org) (MIT, `desktop/ui/vendor/three/LICENSE`) the [Inter Tight](https://github.com/rsms/inter) font (SIL Open Font License, `desktop/ui/INTER-TIGHT-LICENSE.txt`) and its own sound effects, made with [ElevenLabs](https://elevenlabs.io); the AI engine is [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT), downloaded on first use. Each model has its own license, shown on its Hugging Face page. Most are Apache-2.0, and some, like Liquid's LFM models, have their own terms.
 
 The model catalog lives in `models.json`. `scripts/catalog.py` adds and checks entries: it only accepts GGUF files from trusted publishers, pins each one to an exact version and checksum, and refuses anything Hugging Face's scan flags.
 

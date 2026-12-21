@@ -69,7 +69,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "remember",
-        desc: "Save something the user told you about themselves (name, interests, preferences) to their private profile on this computer.",
+        desc: "Save a lasting fact the user explicitly shared in this message (name, interests, preferences) to their private profile. Never save greetings, acknowledgments, questions or small talk.",
         params: &[(
             "fact",
             "One short fact, like \"name: Sam\" or \"about me: loves hiking\" or \"has a dog named Rex\"",
@@ -91,6 +91,7 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 pub fn specs() -> Value {
     TOOLS
         .iter()
+        .filter(|t| crate::abilities::enabled(t.name))
         .map(|t| spec(t.name, t.desc, t.params))
         .collect()
 }
@@ -99,9 +100,11 @@ pub fn is_tool(name: &str) -> bool {
     TOOLS.iter().any(|t| t.name == name)
 }
 
-/// Whether to ask the user first. Some tools always ask; reading also asks for private places
-/// (hidden folders, keys, app data); and once a task has read the user's files, anything that
-/// sends data to the internet asks too, so nothing read can leave without them seeing it.
+mod permissions;
+pub(crate) use permissions::automatic;
+pub use permissions::{Explained, Risk, auto, auto_warning, explain, load_auto, save_auto};
+
+/// Default approval policy, before applying any explicit auto-mode exceptions.
 pub fn needs_approval(name: &str, args: &Value, read_files: bool) -> bool {
     TOOLS.iter().any(|t| t.name == name && t.approval)
         || (name == "read_file" && private(&expand(arg(args, "path"))))
@@ -153,6 +156,14 @@ pub fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
 
 /// Explain a malformed call in words a small model can fix on its next try.
 pub fn check(name: &str, args: &Value) -> Result<(), String> {
+    if !crate::lockdown::allows_tool(name) {
+        return Err(format!("{name} is unavailable in Lockdown."));
+    }
+    if !crate::abilities::enabled(name) {
+        return Err(format!(
+            "{name} is off in Abilities. Do not use another tool to bypass this."
+        ));
+    }
     if args.get(crate::local::CUT_OFF).is_some() {
         return Err(format!(
             "Your {name} call was cut off before it finished, so nothing ran. \
@@ -196,7 +207,7 @@ pub fn label(name: &str, args: &Value) -> String {
         ),
         "web_search" => format!("Searched: {}", arg(args, "query")),
         "fetch_url" => format!("Opened {}", arg(args, "url")),
-        "remember" => format!("Remembered: {}", arg(args, "fact")),
+        "remember" => format!("Save to Me: {}", arg(args, "fact")),
         other => format!("Tried unknown tool {other}"),
     }
 }
@@ -334,17 +345,20 @@ pub async fn call(
     if let Err(e) = check(name, args) {
         return format!("Error: {e}");
     }
-    let out = match name {
-        "run_command" => shell(arg(args, "command"), sudo_password, 300).await,
-        "read_file" => read_path(arg(args, "path")),
-        "write_file" => write_file(arg(args, "path"), args["content"].as_str().unwrap_or("")),
-        "web_search" => web_search(http, arg(args, "query"), report).await,
-        "fetch_url" => fetch_url(http, arg(args, "url"), report).await,
-        "remember" => crate::persona::remember(arg(args, "fact"))
-            .map(|()| "Saved to the user's profile.".into())
-            .map_err(|e| e.to_string()),
-        _ => unreachable!("checked above"),
-    };
+    let out = crate::lockdown::online(async {
+        match name {
+            "run_command" => shell(arg(args, "command"), sudo_password, 300).await,
+            "read_file" => read_path(arg(args, "path")),
+            "write_file" => write_file(arg(args, "path"), args["content"].as_str().unwrap_or("")),
+            "web_search" => web_search(http, arg(args, "query"), report).await,
+            "fetch_url" => fetch_url(http, arg(args, "url"), report).await,
+            // Like schedule, this needs the actual user request and runs in local::run_call.
+            "remember" => Err("Cannot save memory without a user message.".into()),
+            _ => Err("Unsupported direct tool call".into()),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
     match out {
         Ok(s) if s.trim().is_empty() => "(done, no output)".into(),
         Ok(s) => clip(&s, LIMIT),
@@ -440,7 +454,9 @@ fn command(cmd: &str, sudo_password: Option<&str>) -> Command {
     #[cfg(unix)]
     unsafe {
         c.pre_exec(|| {
-            libc::setsid();
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
             Ok(())
         });
     }
@@ -454,7 +470,25 @@ fn uses_sudo(cmd: &str) -> bool {
         .any(|w| w == "sudo")
 }
 
+// A shell often waits for another program. On cancellation, stop its private process
+// group before kill_on_drop reaps the shell, so the foreground program stops too.
+#[cfg(unix)]
+struct CommandGroup(Option<u32>);
+
+#[cfg(unix)]
+impl Drop for CommandGroup {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            // SAFETY: setsid succeeded in the child, making its PID its process group.
+            unsafe {
+                libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+            }
+        }
+    }
+}
+
 async fn shell(cmd: &str, sudo_password: Option<&str>, secs: u64) -> Result<String, String> {
+    crate::lockdown::require_online().map_err(|e| e.to_string())?;
     if cmd.is_empty() {
         return Err("Empty command".into());
     }
@@ -465,6 +499,8 @@ async fn shell(cmd: &str, sudo_password: Option<&str>, secs: u64) -> Result<Stri
         .stderr(Stdio::null())
         .kill_on_drop(true);
     let mut child = c.spawn().map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    let mut group = CommandGroup(child.id());
     let mut stdout = child.stdout.take().unwrap();
     let mut buf = Vec::new();
     let read = async {
@@ -477,7 +513,12 @@ async fn shell(cmd: &str, sudo_password: Option<&str>, secs: u64) -> Result<Stri
                 Ok(_) => {}
             }
         }
-        child.wait().await
+        let status = child.wait().await;
+        #[cfg(unix)]
+        {
+            group.0 = None;
+        }
+        status
     };
     match tokio::time::timeout(Duration::from_secs(secs), read).await {
         Ok(Ok(status)) => {
@@ -567,6 +608,7 @@ fn write_file(p: &str, content: &str) -> Result<String, String> {
 }
 
 async fn get_text(http: &Client, url: &str) -> Result<String, String> {
+    crate::lockdown::require_online().map_err(|e| e.to_string())?;
     let mut r = http
         .get(url)
         .header(
@@ -645,7 +687,12 @@ async fn web_search(http: &Client, q: &str, report: &Report) -> Result<String, S
         );
         let v: Value =
             serde_json::from_str(&get_text(http, &url).await?).map_err(|e| e.to_string())?;
-        for r in v["results"].as_array().into_iter().flatten().take(5) {
+        let limit = if crate::research::current() == crate::research::Depth::Deep {
+            10
+        } else {
+            5
+        };
+        for r in v["results"].as_array().into_iter().flatten().take(limit) {
             found(
                 &mut hits,
                 report,
@@ -755,8 +802,13 @@ async fn exa(http: &Client, q: &str, report: &Report) -> Option<Vec<Hit>> {
     report(Activity::Visit {
         url: "https://exa.ai".into(),
     });
+    let limit = if crate::research::current() == crate::research::Depth::Deep {
+        10
+    } else {
+        4
+    };
     let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-        "name": "web_search_exa", "arguments": {"query": q, "numResults": 4}}});
+        "name": "web_search_exa", "arguments": {"query": q, "numResults": limit}}});
     let mut req = http
         .post(EXA_URL)
         .header("Accept", "application/json, text/event-stream")
@@ -765,7 +817,7 @@ async fn exa(http: &Client, q: &str, report: &Report) -> Option<Vec<Hit>> {
     if let Ok(key) = std::env::var("EXA_API_KEY") {
         req = req.header("x-api-key", key);
     }
-    let reply = req.send().await.ok()?;
+    let reply = crate::lockdown::online(req.send()).await.ok()?.ok()?;
     if !reply.status().is_success() {
         crate::log_error(&anyhow::anyhow!("Exa search: HTTP {}", reply.status()));
         return None;
@@ -829,7 +881,7 @@ async fn live_exa() {
 /// The part of a page that answers the question: its opening sentence, then the sentences
 /// sharing the most words with the query, preferring ones about the present ("current",
 /// "as of", this year). Kept in page order, within `max` characters, to spare the small context.
-fn excerpt(text: &str, query: &str, max: usize) -> String {
+pub(crate) fn excerpt(text: &str, query: &str, max: usize) -> String {
     let words: Vec<String> = topic(query)
         .split_whitespace()
         .filter(|w| w.len() > 2)
@@ -1025,6 +1077,9 @@ async fn fetch_url(http: &Client, url: &str, report: &Report) -> Result<String, 
     }
     report(Activity::Visit { url: url.into() });
     let (title, text) = readable(&get_text(http, url).await?, url);
+    if text.trim().is_empty() {
+        return Err("Page had no readable content".into());
+    }
     report(Activity::Read {
         url: url.into(),
         title: title.clone(),
@@ -1048,7 +1103,12 @@ fn readable(html: &str, url: &str) -> (String, String) {
         .map(|a| (a.title, a.text_content.to_string()))
         .unwrap_or_else(|_| (String::new(), strip_tags(html)));
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let text = match text.char_indices().nth(PAGE_CHARS) {
+    let limit = if crate::research::current() == crate::research::Depth::Deep {
+        50_000
+    } else {
+        PAGE_CHARS
+    };
+    let text = match text.char_indices().nth(limit) {
         Some((cut, _)) => format!("{}…", &text[..cut]),
         None => text,
     };

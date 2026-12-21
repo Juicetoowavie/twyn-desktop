@@ -47,18 +47,21 @@ pub fn scan(hw: &Hardware) -> Vec<ScanItem> {
             ),
             hw.flex(),
         ),
+        // Apple Silicon's graphics are built into the chip and share its memory.
+        None if hw.unified() => item(
+            "graphics",
+            format!("{} graphics · shares the memory", hw.cpu.trim()),
+            false,
+        ),
         None => item("graphics", "none for AI".into(), false),
     });
-    items.push(item(
-        "fast math",
-        if hw.avx2 {
-            "yes (AVX2)"
-        } else {
-            "no, older chip"
-        }
-        .into(),
-        false,
-    ));
+    // AVX2 is an Intel/AMD feature; ARM chips (Apple Silicon included) have their own.
+    let fast_math = match (cfg!(target_arch = "x86_64"), hw.avx2) {
+        (true, true) => "yes (AVX2)",
+        (true, false) => "no, older chip",
+        (false, _) => "yes, built into the chip",
+    };
+    items.push(item("fast math", fast_math.into(), false));
     items.push(item(
         "room for AI",
         format!("{:.1} GB", hw.model_budget_gb()),

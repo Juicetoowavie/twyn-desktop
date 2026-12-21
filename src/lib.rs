@@ -1,5 +1,6 @@
 //! Twyn's core, shared by the terminal app and the desktop app: what this computer can run,
 //! the model catalog, the engine, conversations and their memory, tools, and updates.
+pub mod abilities;
 pub mod changelog;
 pub mod checks;
 pub mod download;
@@ -8,14 +9,17 @@ pub mod gguf;
 pub mod hardware;
 pub mod intro;
 pub mod local;
+pub mod lockdown;
 pub mod models;
 pub mod persona;
 pub mod report;
+pub mod research;
 pub mod routines;
 pub mod sensors;
 pub mod servers;
 pub mod store;
 pub mod tools;
+pub mod tour;
 pub mod update;
 
 use std::time::{SystemTime, UNIX_EPOCH};

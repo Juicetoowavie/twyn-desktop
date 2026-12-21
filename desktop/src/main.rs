@@ -3,6 +3,8 @@
 //! through the commands below, backed by the shared core.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod companion;
+mod resources;
 mod state;
 mod usage;
 
@@ -12,7 +14,8 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_updater::UpdaterExt;
 use twyn::{
-    changelog, hardware::GB, intro, log_error, models, persona, report, servers, store, update,
+    changelog, hardware::GB, intro, lockdown, log_error, models, persona, report, servers, store,
+    update,
 };
 
 /// Errors reach the window as plain text.
@@ -23,6 +26,10 @@ fn text(e: impl std::fmt::Display) -> String {
 
 #[derive(Serialize)]
 struct Boot {
+    show_tour: bool,
+    tour: Vec<twyn::tour::Scene>,
+    tour_preview: bool,
+    lockdown: bool,
     version: &'static str,
     /// First run (or after a factory reset): show the onboarding.
     fresh: bool,
@@ -36,6 +43,7 @@ struct Boot {
     color: String,
     chats: Vec<ChatItem>,
     auto_update: bool,
+    auto_mode: bool,
     /// A computer without a graphics card for AI and little memory: lighter visuals suit it.
     modest: bool,
 }
@@ -86,15 +94,18 @@ fn label(id: &str) -> String {
 #[tauri::command]
 async fn boot(app: AppHandle, t: State<'_, Arc<Twyn>>, lock: State<'_, Lock>) -> Res<Boot> {
     // Models the user already runs elsewhere (TabbyAPI, Ollama, LM Studio) can be used as is.
-    servers::remember(store::known_servers(&t.db()));
-    servers::detect(&t.http).await;
-    let fresh = store::get(&t.db(), "intro_seen").is_none();
+    if !lockdown::enabled() {
+        servers::remember(store::known_servers(&t.db()));
+        servers::detect(&t.http).await;
+    }
+    let locked = lockdown::enabled();
+    let fresh = !locked && store::get(&t.db(), "intro_seen").is_none();
     let busy_elsewhere = lock.0.is_none();
-    if !fresh && !busy_elsewhere {
+    if !fresh && !busy_elsewhere && lockdown::model_allowed(&t.model()) {
         t.ensure_engine(&app);
     }
     let auto_update = update::automatic(&t.db());
-    if update::due(&t.db()) {
+    if !locked && !busy_elsewhere && update::due(&t.db()) {
         let (t, app) = (t.inner().clone(), app.clone());
         tauri::async_runtime::spawn(async move {
             if let Ok(Some(found)) = check(&t).await {
@@ -104,7 +115,19 @@ async fn boot(app: AppHandle, t: State<'_, Arc<Twyn>>, lock: State<'_, Lock>) ->
     }
     let model = t.model();
     let (shape, color) = look(&model);
+    let show_tour = twyn::tour::pending(&t.db());
+    let preview = if cfg!(debug_assertions) && std::env::var_os("TWYN_PREVIEW").is_some() {
+        std::env::var("TWYN_TOUR_NOTES")
+            .ok()
+            .map(|notes| twyn::tour::generate(&notes))
+    } else {
+        None
+    };
     Ok(Boot {
+        show_tour: show_tour || preview.is_some(),
+        tour_preview: preview.is_some(),
+        tour: preview.unwrap_or_else(|| twyn::tour::SCENES.clone()),
+        lockdown: locked,
         shape,
         color,
         version: changelog::VERSION,
@@ -115,6 +138,7 @@ async fn boot(app: AppHandle, t: State<'_, Arc<Twyn>>, lock: State<'_, Lock>) ->
         model,
         chats: chat_items(&t)?,
         auto_update,
+        auto_mode: !locked && twyn::tools::auto(),
         modest: !twyn::engine::uses_gpu(&t.hw) && t.hw.ram_gb <= 8.0,
     })
 }
@@ -124,7 +148,7 @@ async fn boot(app: AppHandle, t: State<'_, Arc<Twyn>>, lock: State<'_, Lock>) ->
 fn look_now(t: State<'_, Arc<Twyn>>) -> serde_json::Value {
     let model = t.model();
     let (shape, color) = look(&model);
-    serde_json::json!({"name": t.name(), "model": model, "model_label": label(&model), "shape": shape, "color": color})
+    serde_json::json!({"name": t.name(), "model": model, "model_label": label(&model), "shape": shape, "color": color, "auto_mode": !lockdown::enabled() && twyn::tools::auto()})
 }
 
 // ── First run ────────────────────────────────────────────────────────────────
@@ -203,7 +227,13 @@ fn finish_intro(t: State<'_, Arc<Twyn>>, name: String) -> Res<()> {
         return Err("Give your twyn a name".into());
     }
     persona::set_name(&t.model(), name).map_err(text)?;
+    twyn::tour::dismiss(&t.db()).map_err(text)?;
     store::set(&t.db(), "intro_seen", "1").map_err(text)
+}
+
+#[tauri::command]
+fn dismiss_tour(t: State<'_, Arc<Twyn>>) -> Res<()> {
+    twyn::tour::dismiss(&t.db()).map_err(text)
 }
 
 #[tauri::command]
@@ -281,6 +311,9 @@ fn model_list(t: State<'_, Arc<Twyn>>) -> Vec<ModelRow> {
                 id: m.name,
             });
         }
+    }
+    if lockdown::enabled() {
+        rows.retain(|r| r.installed && r.served_by.is_none() && servers::app_of(&r.id).is_none());
     }
     rows
 }
@@ -363,6 +396,8 @@ fn save_me(content: String) -> Res<()> {
 
 #[derive(Serialize)]
 struct Settings {
+    research: twyn::research::Depth,
+    lockdown: bool,
     name: Option<String>,
     model: String,
     model_label: String,
@@ -376,6 +411,8 @@ struct Settings {
 fn settings(t: State<'_, Arc<Twyn>>) -> Settings {
     let model = t.model();
     Settings {
+        research: twyn::research::current(),
+        lockdown: lockdown::enabled(),
         name: t.name(),
         model_label: label(&model),
         model,
@@ -387,7 +424,71 @@ fn settings(t: State<'_, Arc<Twyn>>) -> Settings {
 }
 
 #[tauri::command]
+fn set_lockdown(app: AppHandle, t: State<'_, Arc<Twyn>>, on: bool) -> Res<()> {
+    let saved = lockdown::set(on);
+    t.sync_lockdown(&app);
+    saved.map_err(text)
+}
+
+#[tauri::command]
+fn set_research(t: State<'_, Arc<Twyn>>, depth: twyn::research::Depth) -> Res<()> {
+    twyn::research::save(&t.db(), depth).map_err(text)
+}
+
+#[tauri::command]
+fn abilities(t: State<'_, Arc<Twyn>>) -> Res<serde_json::Value> {
+    let blocked: Vec<_> = twyn::tools::names()
+        .filter(|n| !lockdown::allows_tool(n))
+        .collect();
+    let rules = twyn::tools::names()
+        .map(|n| (n, twyn::abilities::mode(n)))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    Ok(
+        serde_json::json!({"blocked":blocked,"rules":rules,"skills":twyn::abilities::skills(&t.db()).map_err(text)?,"auto":!lockdown::enabled() && twyn::tools::auto()}),
+    )
+}
+
+#[tauri::command]
+fn preview_ability(t: State<'_, Arc<Twyn>>, name: String) {
+    if !t.running() && lockdown::allows_tool(&name) {
+        #[cfg(target_os = "linux")]
+        companion::animate(twyn::tools::ToolKind::of(&name));
+    }
+}
+
+#[tauri::command]
+fn change_ability(t: State<'_, Arc<Twyn>>, name: String, mode: twyn::abilities::Mode) -> Res<()> {
+    if !lockdown::allows_tool(&name) {
+        return Err("This ability is paused in Lockdown.".into());
+    }
+    if t.running() {
+        return Err("Wait for this answer to finish or stop it first.".into());
+    }
+    twyn::abilities::set(&t.db(), &name, mode).map_err(text)
+}
+
+#[tauri::command]
+fn change_skill(t: State<'_, Arc<Twyn>>, action: String, value: String) -> Res<()> {
+    twyn::abilities::update_skill(&t.db(), &action, &value).map_err(text)
+}
+
+#[tauri::command]
+fn auto_warning(model: String) -> &'static str {
+    twyn::tools::auto_warning(&model)
+}
+
+#[tauri::command]
+fn set_auto_mode(t: State<'_, Arc<Twyn>>, model: String, on: bool) -> Res<()> {
+    lockdown::require_online().map_err(text)?;
+    if model != t.model() || model.is_empty() {
+        return Err("Choose a model first.".into());
+    }
+    twyn::tools::save_auto(&t.db(), &model, on).map_err(text)
+}
+
+#[tauri::command]
 fn set_auto_update(t: State<'_, Arc<Twyn>>, on: bool) -> Res<()> {
+    lockdown::require_online().map_err(text)?;
     update::set_automatic(&t.db(), on).map_err(text)
 }
 
@@ -400,12 +501,14 @@ fn problem_report() -> (String, bool) {
 
 #[tauri::command]
 fn feedback() -> Res<()> {
+    lockdown::require_online().map_err(text)?;
     tauri_plugin_opener::open_url(report::feedback_url(), None::<&str>).map_err(text)
 }
 
 /// Open a link from a reply or a release page in the browser. Only web links.
 #[tauri::command]
 fn open_link(url: String) -> Res<()> {
+    lockdown::require_online().map_err(text)?;
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("Only web links open from here".into());
     }
@@ -496,7 +599,9 @@ struct Found {
 }
 
 async fn check(t: &Twyn) -> anyhow::Result<Option<Found>> {
+    lockdown::require_online()?;
     let found = update::check(&t.http).await;
+    lockdown::require_online()?;
     update::checked(&t.db())?;
     let found = found?;
     *t.release.lock().unwrap_or_else(|e| e.into_inner()) = found.clone();
@@ -517,6 +622,7 @@ async fn check_update(t: State<'_, Arc<Twyn>>) -> Res<Option<Found>> {
 /// Progress goes to the window as `update_progress` events (a percent).
 #[tauri::command]
 async fn install_update(app: AppHandle, t: State<'_, Arc<Twyn>>) -> Res<()> {
+    lockdown::require_online().map_err(text)?;
     let manifest = t
         .release
         .lock()
@@ -525,29 +631,34 @@ async fn install_update(app: AppHandle, t: State<'_, Arc<Twyn>>) -> Res<()> {
         .and_then(|r| r.desktop_manifest.clone())
         .ok_or("No update to install. Check for updates first.")?;
     let url = manifest.parse().map_err(text)?;
-    let found = app
+    let updater = app
         .updater_builder()
         .endpoints(vec![url])
         .map_err(text)?
         .build()
-        .map_err(text)?
-        .check()
+        .map_err(text)?;
+    let found = lockdown::online(updater.check())
         .await
+        .map_err(text)?
         .map_err(text)?
         .ok_or("This version is already installed")?;
     let mut done = 0u64;
     let progress = app.clone();
+    let bytes = lockdown::online(found.download(
+        move |chunk, total| {
+            done += chunk as u64;
+            if let Some(p) = total.and_then(|t| (done * 100).checked_div(t)) {
+                let _ = progress.emit("update_progress", p);
+            }
+        },
+        || {},
+    ))
+    .await
+    .map_err(text)?
+    .map_err(|e| format!("Couldn't download the update: {e}"))?;
+    lockdown::require_online().map_err(text)?;
     found
-        .download_and_install(
-            move |chunk, total| {
-                done += chunk as u64;
-                if let Some(p) = total.and_then(|t| (done * 100).checked_div(t)) {
-                    let _ = progress.emit("update_progress", p);
-                }
-            },
-            || {},
-        )
-        .await
+        .install(bytes)
         .map_err(|e| format!("Couldn't install the update: {e}"))?;
     t.shutdown();
     app.restart()
@@ -604,16 +715,29 @@ fn main() {
             // Only the copy holding the lock runs the engine and routines.
             if app.state::<Lock>().0.is_some() {
                 state.watch(app.handle());
+                #[cfg(target_os = "linux")]
+                companion::connect(state.clone(), app.handle().clone());
             }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            companion::scene,
+            companion::set_world,
+            companion::world_volume,
+            companion::open_worldpapers,
+            abilities,
+            preview_ability,
+            change_ability,
+            change_skill,
+            resources::capacity,
+            resources::pause_tabby,
             boot,
             intro,
             use_model,
             cancel_setup,
             retry_setup,
             finish_intro,
+            dismiss_tour,
             rename,
             model_list,
             remove_model,
@@ -629,7 +753,11 @@ fn main() {
             me,
             save_me,
             settings,
+            set_research,
+            set_lockdown,
             set_auto_update,
+            auto_warning,
+            set_auto_mode,
             problem_report,
             feedback,
             open_link,
@@ -646,6 +774,7 @@ fn main() {
         Ok(app) => app.run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 app.state::<Arc<Twyn>>().shutdown();
+                resources::restore();
             }
         }),
         Err(e) => {

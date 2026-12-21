@@ -2,6 +2,20 @@
 
 Newest release first. Twyn shows these notes in Settings → What's new.
 
+## 0.0.3-alpha
+
+- Web research: choose Quick, Standard or Deep in Settings. Deep can read more pages and search again when information is missing.
+- Abilities: open the right sidebar to choose which tools Twyn can use and when it should ask. Debug lives beside it.
+- Lockdown: use an installed Twyn model offline. Online tools, file access by tools, commands, routines, updates and Worldpapers pause until you turn it off.
+- Replies now format headings, lists and code. A short notice tells you when Twyn saves a new fact to Me.
+- Review what a command can do before approving it. Optional Auto mode applies to the selected model and can overwrite files. Keep backups.
+- A short update tour shows what changed. Tap twice to skip or replay it from Settings.
+
+Good to know:
+
+- With a compatible Worldpapers installation on Cinnamon, HUD conversations now appear in Recent as a chat you can continue from the desktop or terminal. Earlier temporary exchanges cannot be recovered.
+- Lockdown controls Twyn's own activity. It cannot stop other applications or undo requests already sent.
+
 ## 0.0.2-alpha
 
 - Twyn for desktop: the same Twyn in its own window, with an installer for Windows, macOS and Linux. Double-click to install; no terminal needed. It shares chats, your Me page and your twyns with the terminal app.

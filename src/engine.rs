@@ -142,8 +142,13 @@ pub async fn ensure(http: &Client, key: &str, progress: &Progress) -> Result<Pat
     if let Some(bin) = find(&dir, SERVER) {
         return Ok(bin);
     }
+    crate::lockdown::require_online()?;
     let tmp = dir.with_extension("unpacking");
-    let _ = std::fs::remove_dir_all(&tmp);
+    if tmp.try_exists()? {
+        std::fs::remove_dir_all(&tmp)?;
+    }
+    std::fs::create_dir_all(tmp.parent().context("Missing engine directory")?)?;
+    std::fs::create_dir(&tmp)?;
     let files = std::iter::once((&build.file, &build.sha256))
         .chain(build.runtime.as_ref().map(|r| (&r.file, &r.sha256)));
     let mut archives = vec![];
@@ -186,7 +191,43 @@ fn unpack(archive: &Path, to: &Path) -> Result<()> {
     std::fs::create_dir_all(to)?;
     let file = std::fs::File::open(archive)?;
     if archive.extension().is_some_and(|e| e == "zip") {
-        zip::ZipArchive::new(file)?.extract(to)?;
+        let mut zip = zip::ZipArchive::new(file)?;
+        for i in 0..zip.len() {
+            let mut entry = zip.by_index(i)?;
+            let path = entry
+                .enclosed_name()
+                .context("Invalid engine archive path")?;
+            if path
+                .components()
+                .any(|p| !matches!(p, std::path::Component::Normal(_)))
+                || entry.name()?.contains(['\\', ':'])
+            {
+                bail!("Invalid engine archive path");
+            }
+            if !entry.is_file() || entry.is_symlink() {
+                continue;
+            }
+            // Only ordinary files in fresh staging directories. Never follow a link
+            // left by an earlier archive, or inherit the archive's permission bits.
+            let mut dest = to.to_owned();
+            for part in path.parent().context("Empty archive path")?.components() {
+                dest.push(part);
+                match std::fs::create_dir(&dest) {
+                    Ok(()) => (),
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::AlreadyExists
+                            && dest.symlink_metadata()?.is_dir() => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            let mut out = std::fs::File::create_new(to.join(&path))?;
+            std::io::copy(&mut entry, &mut out)?;
+            #[cfg(unix)]
+            if path.file_name().is_some_and(|n| n == SERVER) {
+                use std::os::unix::fs::PermissionsExt;
+                out.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+            }
+        }
     } else {
         tar::Archive::new(flate2::read::GzDecoder::new(file)).unpack(to)?;
     }
@@ -209,6 +250,7 @@ fn find(dir: &Path, name: &str) -> Option<PathBuf> {
 
 /// A running llama-server with one model loaded. Killed when dropped.
 pub struct Server {
+    _registration: Option<Registration>,
     /// None for a server the user already runs (TabbyAPI, Ollama…): Twyn only connects to it.
     child: Option<Child>,
     /// How many tokens the model can hold at once (its working memory for a task).
@@ -222,6 +264,51 @@ pub struct Server {
     pub variant: String,
     /// Whether a draft helper is speeding it up.
     pub drafting: bool,
+}
+
+// Only exact URL/key pairs issued at spawn time may bypass the network guard.
+// Third-party servers can relay requests to the cloud even on loopback.
+static MANAGED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+struct Registration(String);
+
+impl Registration {
+    fn new(url: &str, key: &str) -> Self {
+        MANAGED.lock().unwrap().push((url.into(), key.into()));
+        Self(key.into())
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        MANAGED.lock().unwrap().retain(|(_, key)| key != &self.0);
+    }
+}
+
+pub(crate) fn managed(at: &crate::local::Endpoint) -> bool {
+    at.model.is_empty()
+        && MANAGED
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(url, key)| url == &at.url && key == &at.key)
+}
+
+#[test]
+fn only_live_engine_credentials_are_trusted() {
+    let mut at = crate::local::Endpoint {
+        url: "http://127.0.0.1:11011".into(),
+        key: "fixture".into(),
+        model: String::new(),
+        context: 4096,
+    };
+    assert!(!managed(&at));
+    let registration = Registration::new(&at.url, &at.key);
+    assert!(managed(&at));
+    let original = at.clone();
+    at.url.push_str("@example.invalid");
+    assert!(!managed(&at));
+    drop(registration);
+    assert!(!managed(&original));
 }
 
 /// Context sizes Twyn uses, smallest first: standard sizes models are tested at.
@@ -298,6 +385,7 @@ impl Server {
         context: u32,
     ) -> Server {
         Server {
+            _registration: None,
             child: None,
             context,
             api_model: api_model.into(),
@@ -392,6 +480,18 @@ impl Server {
         // Leave a core for the desktop on bigger machines; small ones need every core.
         let threads = if hw.cores > 4 { hw.cores - 1 } else { hw.cores }.max(1);
         let mut cmd = Command::new(bin);
+        // llama.cpp accepts environment overrides including remote model sources.
+        // A running engine may outlive an online -> offline transition.
+        for (name, _) in std::env::vars_os() {
+            if name
+                .to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("LLAMA_ARG_")
+            {
+                cmd.env_remove(name);
+            }
+        }
+        cmd.env("HF_HUB_OFFLINE", "1");
         cmd.arg("--model")
             .arg(model_path)
             .args([
@@ -441,11 +541,13 @@ impl Server {
             cmd.current_dir(dir);
         }
         let child = cmd.spawn().context("Couldn't start the AI engine")?;
+        let url = format!("http://127.0.0.1:{port}");
         let mut server = Server {
+            _registration: Some(Registration::new(&url, &key)),
             child: Some(child),
             context,
             api_model: String::new(),
-            url: format!("http://127.0.0.1:{port}"),
+            url,
             key,
             model: model.into(),
             variant: String::new(),
@@ -460,7 +562,7 @@ impl Server {
     /// estimate (assuming a slow disk) as the floor for when memory isn't a good signal (GPU).
     async fn wait_ready(&mut self, size: u64, progress: &Progress) -> Result<()> {
         use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate};
-        let http = Client::new();
+        let http = crate::local::direct_client()?;
         let start = std::time::Instant::now();
         let pid = self.child.as_ref().and_then(|c| c.id()).map(Pid::from_u32);
         let mut sys = sysinfo::System::new();
@@ -593,6 +695,7 @@ pub async fn prepare(
 ) -> Result<Prepared> {
     use crate::{models, persona, servers};
     if let Some(app) = servers::app_of(model_id) {
+        crate::lockdown::require_online().context("Lockdown requires an installed Twyn model")?;
         if servers::get(model_id).is_none() {
             servers::detect(http).await;
         }
@@ -656,15 +759,16 @@ async fn wake(http: &Client, app: &'static str, expected: f64, progress: &Progre
             continue;
         }
         let started = std::time::Instant::now();
-        let answer = http
-            .get(format!("{url}/v1/models"))
-            .timeout(Duration::from_secs(300))
-            .send();
+        let answer = crate::lockdown::online(
+            http.get(format!("{url}/v1/models"))
+                .timeout(Duration::from_secs(300))
+                .send(),
+        );
         tokio::pin!(answer);
         let total = (expected.max(5.0) * 1000.0) as u64;
         let reply = loop {
             tokio::select! {
-                r = &mut answer => break r,
+                r = &mut answer => break r?,
                 _ = tokio::time::sleep(Duration::from_millis(400)) => {
                     let done = (started.elapsed().as_millis() as u64).min(total * 95 / 100);
                     let _ = progress.send(download::Step { stage, done, total });

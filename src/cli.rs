@@ -8,6 +8,24 @@ use crate::{
 use anyhow::{Context, Result};
 use std::io::{BufRead, Write};
 
+pub fn lockdown(args: &[String]) -> Result<()> {
+    match args {
+        [] => {}
+        [s] if s == "status" => {}
+        [s] if s == "on" || s == "off" => twyn::lockdown::set(s == "on")?,
+        _ => anyhow::bail!("usage: twyn lockdown [on|off|status]"),
+    }
+    println!(
+        "Lockdown: {}",
+        if twyn::lockdown::enabled() {
+            "on"
+        } else {
+            "off"
+        }
+    );
+    Ok(())
+}
+
 const HELP: &str = "usage: twyn ask [--yes] [--model ID] [--verbose] [QUESTION]
   Without QUESTION, reads one question per line from stdin as one conversation.
   --yes      approve every command and file write (no sudo password)
@@ -53,6 +71,10 @@ pub async fn ask(args: &[String]) -> Result<()> {
         .or_else(|| db.as_ref().and_then(|db| crate::store::get(db, "model")))
         .or_else(|| models::installed().first().map(|m| m.name.clone()))
         .context("No model set up yet. Open Twyn once to choose one.")?;
+    anyhow::ensure!(
+        twyn::lockdown::model_allowed(&id),
+        "Lockdown requires a locally installed Twyn model."
+    );
     let hints = db.as_ref().map_or(
         engine::Hints {
             prompt_tps: 40.0,
@@ -95,10 +117,15 @@ pub async fn ask(args: &[String]) -> Result<()> {
         let start = std::time::Instant::now();
         let reply = turn(&http, &at, &history, &memory, &q, yes, verbose).await?;
         println!("      ({:.1}s)", start.elapsed().as_secs_f32());
-        if local::personal(&q) {
+        if local::personal(&q)
+            && twyn::abilities::mode("remember") == twyn::abilities::Mode::Automatic
+        {
             for fact in local::learn(&http, &at, &q).await.unwrap_or_default() {
-                println!("      ✎ learned: {fact}");
-                let _ = crate::persona::remember(&fact);
+                if twyn::abilities::mode("remember") == twyn::abilities::Mode::Automatic
+                    && matches!(crate::persona::remember(&q, &fact), Ok(true))
+                {
+                    println!("      ✎ learned: {fact}");
+                }
             }
         }
         history.push((q, reply));
@@ -167,7 +194,13 @@ async fn turn(
                 t["predicted_n"],
                 t["predicted_per_second"].as_f64().unwrap_or(0.0)
             ),
-            Update::Ask { label, reply, .. } => {
+            Update::Ask {
+                label,
+                explanation,
+                reply,
+                ..
+            } => {
+                println!("{} · {}", explanation.level, explanation.summary);
                 println!(
                     "\n      ? {label} → {}",
                     if yes { "approved" } else { "declined" }

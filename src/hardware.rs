@@ -274,11 +274,16 @@ fn plain_words_and_flex() {
         ..Default::default()
     };
     let words = hw.plain().join(" ");
-    assert!(
-        words.contains("older side")
-            && words.contains("4 GB")
-            && words.contains("no graphics card")
-    );
+    assert!(words.contains("older side") && words.contains("4 GB"));
+    // Without a card, each platform explains its own graphics (a Mac shares its memory).
+    let graphics = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "shares its memory with its graphics chip"
+    } else if cfg!(target_os = "macos") {
+        "Intel chip"
+    } else {
+        "no graphics card"
+    };
+    assert!(words.contains(graphics), "{words}");
     assert!(!hw.flex());
     hw.gpu = Some(Gpu {
         vendor: "NVIDIA",

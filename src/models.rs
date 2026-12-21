@@ -180,6 +180,7 @@ pub fn installed() -> Vec<Installed> {
 }
 
 pub async fn download(http: &Client, m: &CatalogModel, progress: &Progress) -> Result<()> {
+    crate::lockdown::require_online()?;
     std::fs::create_dir_all(dir())?;
     let parts = m.parts();
     let have: u64 = parts
@@ -250,6 +251,9 @@ fn split_files() {
 /// Fetch a model's draft helper if it has one that isn't downloaded yet, so people who had
 /// the model before helpers existed get the speed-up too. Best effort: Twyn runs without it.
 pub async fn ensure_draft(http: &Client, id: &str, progress: &Progress) {
+    if crate::lockdown::enabled() {
+        return;
+    }
     let Some(d) = catalog()
         .into_iter()
         .find(|m| m.id == id)

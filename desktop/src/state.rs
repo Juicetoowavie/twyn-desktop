@@ -19,11 +19,12 @@ use tokio::{
     task::JoinHandle,
 };
 use twyn::{
-    engine, hardware::Hardware, local, local::Update, log_error, persona, routines, store, tools,
-    update,
+    engine, hardware::Hardware, local, local::Update, lockdown, log_error, persona, routines,
+    store, tools, update,
 };
 
 pub struct Twyn {
+    locked: Mutex<bool>,
     pub http: reqwest::Client,
     pub hw: Hardware,
     db: Mutex<Connection>,
@@ -80,7 +81,7 @@ fn hold<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// What the window shows of a chat in progress.
 #[derive(Serialize, Clone)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-enum RunEvent {
+pub(crate) enum RunEvent {
     /// Waiting for the model to finish loading.
     Waiting,
     /// Only model text drives the character's speech motion.
@@ -105,6 +106,7 @@ enum RunEvent {
     /// The twyn asks before doing something. `password` when sudo needs one.
     Ask {
         id: u64,
+        explanation: tools::Explained,
         label: String,
         password: bool,
     },
@@ -119,6 +121,9 @@ enum RunEvent {
     Done {
         chat: store::Chat,
     },
+    HudDone {
+        text: String,
+    },
     /// Nothing came back; the message is given back to retry.
     Failed {
         message: String,
@@ -127,8 +132,13 @@ enum RunEvent {
 
 impl Twyn {
     pub fn new(db: Connection, hw: Hardware) -> Result<Arc<Self>> {
-        let model = store::get(&db, "model").unwrap_or_default();
+        let locked = lockdown::enabled();
+        let model = store::get(&db, "model")
+            .filter(|id| lockdown::model_allowed(id))
+            .unwrap_or_default();
+        tools::load_auto(&db, &model);
         Ok(Arc::new(Twyn {
+            locked: Mutex::new(locked),
             http: local::client()?,
             hw,
             db: Mutex::new(db),
@@ -162,7 +172,17 @@ impl Twyn {
 
     /// Switch to a model (downloading it if needed) and get it ready.
     pub fn use_model(self: &Arc<Self>, app: &AppHandle, id: &str) -> Result<()> {
+        if !lockdown::model_allowed(id) {
+            bail!("Lockdown requires an installed Twyn model.");
+        }
+        if self.running() {
+            bail!("Finish this answer before changing models.")
+        }
         if self.model() != id {
+            *hold(&self.asleep_since) = None;
+            if !lockdown::enabled() && tools::auto() {
+                tools::save_auto(&self.db(), id, false)?;
+            }
             *hold(&self.model) = id.to_string();
             store::set(&self.db(), "model", id)?;
             // Stop the old model before loading another.
@@ -195,7 +215,7 @@ impl Twyn {
     /// Progress goes to the window as `setup` events, then `ready` or `setup_error`.
     pub fn ensure_engine(self: &Arc<Self>, app: &AppHandle) {
         let model = self.model();
-        if model.is_empty() || self.setting_up() {
+        if model.is_empty() || !lockdown::model_allowed(&model) || self.setting_up() {
             return;
         }
         if self.ready() {
@@ -218,7 +238,10 @@ impl Twyn {
                     }
                 })
             };
-            let result = engine::prepare(&me.http, &me.hw, &model, hints, &tx).await;
+            let result = match crate::resources::check(&me, &model).await {
+                (Some(reason), true) => Err(anyhow::anyhow!(reason)),
+                _ => engine::prepare(&me.http, &me.hw, &model, hints, &tx).await,
+            };
             drop(tx);
             let _ = forward.await;
             match result {
@@ -229,6 +252,7 @@ impl Twyn {
                     *hold(&me.asleep_since) = None;
                     let server = prepared.server;
                     *hold(&me.model) = server.model.clone();
+                    tools::load_auto(&me.db(), &server.model);
                     me.endpoint.send_replace(Some(server.endpoint()));
                     let id = server.model.clone();
                     *hold(&me.engine) = Some(server);
@@ -241,6 +265,13 @@ impl Twyn {
                 }
                 Err(e) => {
                     log_error(&e);
+                    if let Some((chat, task)) = hold(&me.run).take() {
+                        task.abort();
+                        let _ = app.emit(
+                            "run",
+                            json!({"chat":chat,"event":RunEvent::Failed{message:e.to_string()}}),
+                        );
+                    }
                     let _ = app.emit("setup_error", format!("{e:#}"));
                 }
             }
@@ -255,6 +286,28 @@ impl Twyn {
         }
     }
 
+    /// The marker can also change from another process. Drop the old engine, approvals,
+    /// and update metadata before the webview boots again under the new policy.
+    pub fn sync_lockdown(&self, app: &AppHandle) {
+        let mut previous = hold(&self.locked);
+        let on = lockdown::enabled();
+        if on == *previous {
+            return;
+        }
+        *previous = on;
+        self.shutdown();
+        self.endpoint.send_replace(None);
+        *hold(&self.asleep_since) = None;
+        *hold(&self.sudo) = None;
+        *hold(&self.release) = None;
+        let model = store::get(&self.db(), "model")
+            .filter(|id| lockdown::model_allowed(id))
+            .unwrap_or_default();
+        tools::load_auto(&self.db(), &model);
+        *hold(&self.model) = model;
+        let _ = app.emit("lockdown_changed", on);
+    }
+
     /// Restart the engine if it ever stops, and run due routines. Runs while the app is open.
     pub fn watch(self: &Arc<Self>, app: &AppHandle) {
         let (me, app) = (self.clone(), app.clone());
@@ -262,6 +315,7 @@ impl Twyn {
             let mut ticker = routines::Ticker::default();
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
+                me.sync_lockdown(&app);
                 let died = hold(&me.engine).as_mut().is_some_and(|e| !e.alive());
                 // An asleep server is knocked on again every few seconds until it answers.
                 let retry = hold(&me.asleep_since).is_some_and(|t| t.elapsed().as_secs() % 6 == 0);
@@ -297,6 +351,39 @@ impl Twyn {
     /// Answer in a chat: `said` is the user's message, or None for the twyn to open a fresh
     /// chat in its own words. Progress goes to the window as `run` events.
     pub fn send(self: &Arc<Self>, app: &AppHandle, chat: i64, said: Option<String>) -> Result<()> {
+        if chat <= 0 {
+            bail!("Choose a saved chat first");
+        }
+        self.start_turn(app, chat, said, None)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn send_hud(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        said: String,
+    ) -> Result<mpsc::UnboundedReceiver<RunEvent>> {
+        if self.model().is_empty() || !self.ready() {
+            bail!("Wait for the model to wake up in Twyn.")
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.start_turn(app, 0, Some(said), Some(tx))?;
+        Ok(rx)
+    }
+
+    fn start_turn(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        chat: i64,
+        said: Option<String>,
+        hud: Option<mpsc::UnboundedSender<RunEvent>>,
+    ) -> Result<()> {
+        if !lockdown::model_allowed(&self.model()) {
+            bail!("Lockdown is on. Choose an installed Twyn model in Settings.");
+        }
+        if hud.is_some() {
+            lockdown::require_online()?;
+        }
         let mut run = hold(&self.run);
         if run.as_ref().is_some_and(|(_, t)| !t.is_finished()) {
             bail!("Your twyn is still answering");
@@ -304,10 +391,23 @@ impl Twyn {
         let (me, window) = (self.clone(), app.clone());
         let task = tokio::spawn(async move {
             let emit = |e: RunEvent| {
+                if let Some(tx) = &hud {
+                    let _ = tx.send(e);
+                    return;
+                }
+                #[cfg(target_os = "linux")]
+                if let RunEvent::Tool {
+                    tool,
+                    phase: local::Phase::Start,
+                    ..
+                } = &e
+                {
+                    crate::companion::animate(*tool);
+                }
                 let _ = window.emit("run", json!({"chat": chat, "event": e}));
             };
             me.check_awake(&window).await;
-            if let Err(e) = me.answer(chat, said.clone(), &emit).await {
+            if let Err(e) = me.answer(chat, said.clone(), &emit, window.clone()).await {
                 log_error(&e);
                 emit(RunEvent::Failed {
                     message: format!("{e:#}"),
@@ -343,7 +443,13 @@ impl Twyn {
         chat: i64,
         said: Option<String>,
         emit: &(dyn Fn(RunEvent) + Sync),
+        window: AppHandle,
     ) -> Result<()> {
+        // The background pass can finish after Done. Confirm at most once per turn.
+        let notices = window.clone();
+        let mut notice = Some(move || {
+            let _ = notices.emit("memory_saved", json!({"chat": chat}));
+        });
         let mut ready = self.endpoint.subscribe();
         if ready.borrow().is_none() {
             emit(RunEvent::Waiting);
@@ -354,18 +460,50 @@ impl Twyn {
             .context("Twyn is closing")?
             .clone()
             .unwrap();
-        let (turns, memory) = {
+        let (turns, memory, skill, saved_id) = {
             let db = self.db();
-            let turns = store::turns(&db, chat)?;
-            (turns, store::memory(&db, chat, at.context).0)
+            // Zero routes approvals and cancellation to the HUD only.
+            let saved_id = if chat == 0 {
+                store::hud_chat_id(&db)?
+            } else {
+                Some(chat)
+            };
+            let turns = saved_id
+                .map(|id| store::turns(&db, id))
+                .transpose()?
+                .unwrap_or_default();
+            let skill = if let Some(raw) = said.as_deref().and_then(|s| s.strip_prefix("/skill ")) {
+                let name = raw.split_whitespace().next().unwrap_or("");
+                Some(
+                    twyn::abilities::skills(&db)?
+                        .into_iter()
+                        .find(|s| s.enabled && s.name == name)
+                        .context("Enable this skill in Abilities first.")?,
+                )
+            } else {
+                None
+            };
+            let memory = if let Some(id) = saved_id {
+                store::memory(&db, id, at.context).0
+            } else {
+                local::Memory {
+                    context: at.context,
+                    summary: String::new(),
+                }
+            };
+            (turns, memory, skill, saved_id)
         };
         let (tx, mut rx) = mpsc::unbounded_channel();
         let opener = said.is_none();
+        let custom = skill.is_some();
         let worker = {
             let (http, at, said) = (self.http.clone(), at.clone(), said.clone());
             tokio::spawn(async move {
                 let res = match &said {
                     None => local::greet(&http, &at, &turns, &memory, &tx).await,
+                    Some(said) if custom => {
+                        local::skill_reply(&http, &at, said, &skill.unwrap().text, &tx).await
+                    }
                     Some(said) => {
                         let messages = local::context_with(&turns, said, &memory);
                         local::agent(http, at, messages, &tx).await
@@ -374,6 +512,14 @@ impl Twyn {
                 let _ = tx.send(Update::Done(res));
             })
         };
+        // A dropped JoinHandle detaches its task; stopping a turn must stop tools too.
+        struct StopWorker(tokio::task::AbortHandle);
+        impl Drop for StopWorker {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+        let _stop_worker = StopWorker(worker.abort_handle());
         let mut reply = String::new();
         let started = std::time::Instant::now();
         {
@@ -407,33 +553,48 @@ impl Twyn {
                     kind,
                     target,
                     phase,
-                } => emit(RunEvent::Tool {
-                    id,
-                    tool: kind,
-                    target,
-                    phase,
-                }),
+                } => {
+                    emit(RunEvent::Tool {
+                        id,
+                        tool: kind,
+                        target,
+                        phase,
+                    });
+                    if matches!(kind, tools::ToolKind::Memory)
+                        && phase == local::Phase::Done
+                        && let Some(saved) = notice.take()
+                    {
+                        saved();
+                    }
+                }
                 Update::Activity(tools::Activity::Visit { url }) => emit(RunEvent::Visit { url }),
                 Update::Activity(tools::Activity::Read { .. }) => {}
-                Update::Ask { label, sudo, reply } => {
+                Update::Ask {
+                    label,
+                    explanation,
+                    sudo,
+                    reply,
+                } => {
                     let id = self.id();
                     let password = sudo && hold(&self.sudo).is_none();
                     hold(&self.asks).insert(id, reply);
                     emit(RunEvent::Ask {
                         id,
+                        explanation,
                         label,
                         password,
                     });
                 }
                 Update::Routine(p, reply) => {
                     let id = self.id();
-                    emit(RunEvent::Routine {
+                    let proposal = RunEvent::Routine {
                         id,
                         when: p.when.clone(),
                         action: p.action.clone(),
                         message: p.message.clone(),
-                    });
+                    };
                     hold(&self.proposals).insert(id, (p, reply));
+                    emit(proposal);
                 }
                 Update::Log(l) => hold(&self.debug).log(l),
                 Update::Stats(v) => hold(&self.debug).last = Some(v),
@@ -463,16 +624,42 @@ impl Twyn {
             ));
         }
         let said = said.unwrap_or_default();
-        let saved = {
+        let done = if chat == 0 {
+            let c = store::add_hud_turn(&mut self.db(), saved_id, &said, &reply)?;
+            store::compact(&self.db(), &c, at.clone());
+            let _ = window.emit("hud_chat_saved", c.id);
+            let text = local::without_trail(&reply);
+            RunEvent::HudDone {
+                text: if text.trim().is_empty() { reply } else { text },
+            }
+        } else {
             let mut db = self.db();
             let mut c = store::chat(&db, chat)?;
             store::add_turn(&mut db, &mut c, &said, &reply)?;
             store::compact(&db, &c, at.clone());
-            c
+            RunEvent::Done { chat: c }
         };
-        store::learn(&said, at);
-        emit(RunEvent::Done { chat: saved });
+        if !custom {
+            store::learn_with_notice(&said, at, move || {
+                if let Some(saved) = notice {
+                    saved();
+                }
+            });
+        }
+        emit(done);
         Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn stop_hud(&self) {
+        let mut run = hold(&self.run);
+        if run.as_ref().is_some_and(|(chat, _)| *chat == 0) {
+            if let Some((_, task)) = run.take() {
+                task.abort();
+            }
+            hold(&self.asks).clear();
+            hold(&self.proposals).clear();
+        }
     }
 
     /// Stop the chat being answered.

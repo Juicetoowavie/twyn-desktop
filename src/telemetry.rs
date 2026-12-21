@@ -46,7 +46,7 @@ impl Samples {
                 self.params = Some(rx);
                 let url = format!("{}/v1/model", e.url);
                 let id = e.api_model.clone();
-                tokio::spawn(async move {
+                tokio::spawn(twyn::lockdown::online(async move {
                     if let Ok(res) = reqwest::Client::new()
                         .get(url)
                         .timeout(Duration::from_secs(3))
@@ -57,7 +57,7 @@ impl Samples {
                     {
                         let _ = tx.send(v["parameters"].clone());
                     }
-                });
+                }));
             }
         }
         if let Some(rx) = &mut self.params

@@ -23,6 +23,17 @@ pub async fn fetch(
     stage: &'static str,
     progress: &Progress,
 ) -> Result<()> {
+    crate::lockdown::online(transfer(http, url, sha256, dest, stage, progress)).await?
+}
+
+async fn transfer(
+    http: &Client,
+    url: &str,
+    sha256: &str,
+    dest: &Path,
+    stage: &'static str,
+    progress: &Progress,
+) -> Result<()> {
     if let Some(dir) = dest.parent() {
         tokio::fs::create_dir_all(dir).await?;
     }
@@ -44,6 +55,7 @@ pub async fn fetch(
     if have > 0 {
         req = req.header("Range", format!("bytes={have}-"));
     }
+    crate::lockdown::require_online()?;
     let mut reply = req
         .send()
         .await
@@ -52,6 +64,7 @@ pub async fn fetch(
         // A stale .part can be longer than the file the server has: ask again from the start.
         have = 0;
         hasher = Sha256::new();
+        crate::lockdown::require_online()?;
         reply = http
             .get(url)
             .timeout(Duration::from_secs(24 * 3600))

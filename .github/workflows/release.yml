@@ -34,6 +34,8 @@ jobs:
           test "v$version" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME doesn't match version $version"; exit 1; }
           grep -q "^## $version" CHANGELOG.md || { echo "CHANGELOG.md has no notes for $version"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Validate the generated update film
+        run: cargo test --locked -p twyn --lib tour::
       - name: Release notes from the changelog
         run: |
           awk -v v="## ${{ steps.version.outputs.version }}" '$0==v{on=1;print;next} /^## /{on=0} on' CHANGELOG.md > notes.md

@@ -2,7 +2,7 @@
 //! its older part. Both apps share one database, so a chat started in one opens in the other.
 use crate::{engine, local, log_error, now, persona, routines};
 use anyhow::{Context, Result};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::time::Duration;
 
 /// One conversation. A turn is what the user said and the twyn's reply (an opening greeting
@@ -25,6 +25,7 @@ impl Chat {
 
 /// Everything Twyn keeps in its data folder, for factory reset to erase.
 pub const TWYN_FILES: &[&str] = &[
+    "starter.json",
     "chats.sqlite3",
     "chats.sqlite3-wal",
     "chats.sqlite3-shm",
@@ -60,6 +61,8 @@ pub fn open() -> Result<Connection> {
     // Overwrite deleted rows so a removed chat can't be read back out of the file.
     db.execute_batch("PRAGMA secure_delete = ON;")?;
     migrate(&db)?;
+    crate::abilities::load(&db);
+    crate::research::load(&db);
     Ok(db)
 }
 
@@ -92,6 +95,11 @@ fn migrate(db: &Connection) -> Result<()> {
             "ALTER TABLE chat ADD COLUMN summary TEXT DEFAULT '';
              ALTER TABLE chat ADD COLUMN summary_upto INTEGER DEFAULT 0;",
         )?;
+    }
+    // The marker belongs to the row: deleting it also removes the binding,
+    // even if SQLite later reuses its numeric id for an unrelated chat.
+    if !has("hud")? {
+        db.execute_batch("ALTER TABLE chat ADD COLUMN hud INTEGER NOT NULL DEFAULT 0")?;
     }
     Ok(())
 }
@@ -189,14 +197,60 @@ pub fn save_draft(db: &Connection, chat: &Chat) -> Result<()> {
 /// Record a finished exchange: `said` is empty for the twyn's own greeting. A new chat is
 /// titled after the first thing the user said.
 pub fn add_turn(db: &mut Connection, chat: &mut Chat, said: &str, reply: &str) -> Result<()> {
+    let tx = db.transaction()?;
+    append_turn(&tx, chat, said, reply, true)?;
+    tx.commit()?;
+    chat.turns.push((said.to_string(), reply.to_string()));
+    Ok(())
+}
+
+pub fn hud_chat_id(db: &Connection) -> Result<Option<i64>> {
+    Ok(db
+        .query_row("SELECT id FROM chat WHERE hud=1", [], |r| r.get(0))
+        .optional()?)
+}
+
+/// Create the thread only when its first answer is ready. Never resurrect a
+/// conversation deleted during a run, or clear an unfinished terminal draft.
+pub fn add_hud_turn(
+    db: &mut Connection,
+    expected: Option<i64>,
+    said: &str,
+    reply: &str,
+) -> Result<Chat> {
+    let tx = db.transaction()?;
+    anyhow::ensure!(
+        hud_chat_id(&tx)? == expected,
+        "The HUD chat changed before the reply was saved."
+    );
+    let mut c = if let Some(id) = expected {
+        chat(&tx, id)?
+    } else {
+        let mut c = new_chat(&tx)?;
+        tx.execute("UPDATE chat SET hud=1 WHERE id=?", [c.id])?;
+        c.title = format!("HUD · {}", title(said));
+        c
+    };
+    append_turn(&tx, &mut c, said, reply, false)?;
+    tx.commit()?;
+    c.turns.push((said.to_owned(), reply.to_owned()));
+    Ok(c)
+}
+
+fn append_turn(
+    tx: &Connection,
+    chat: &mut Chat,
+    said: &str,
+    reply: &str,
+    clear_draft: bool,
+) -> Result<()> {
     if chat.title == "New chat" && !said.is_empty() {
         chat.title = title(said);
     }
     chat.updated = now();
-    if !said.is_empty() {
+    if clear_draft && !said.is_empty() {
         chat.draft.clear();
     }
-    let tx = db.transaction()?;
     tx.execute(
         "INSERT INTO turn VALUES(?, ?, ?)",
         params![chat.id, said, reply],
@@ -205,8 +259,6 @@ pub fn add_turn(db: &mut Connection, chat: &mut Chat, said: &str, reply: &str) -
         "UPDATE chat SET title=?, draft=?, updated=? WHERE id=?",
         params![chat.title, chat.draft, chat.updated, chat.id],
     )?;
-    tx.commit()?;
-    chat.turns.push((said.to_string(), reply.to_string()));
     Ok(())
 }
 
@@ -297,16 +349,34 @@ pub fn compact(db: &Connection, chat: &Chat, at: local::Endpoint) {
 /// Learn about the user from something they said, in the background, and keep it on their
 /// Me page.
 pub fn learn(said: &str, at: local::Endpoint) {
-    if !local::personal(said) {
+    learn_with_notice(said, at, || {});
+}
+
+pub fn learn_with_notice(said: &str, at: local::Endpoint, saved: impl FnOnce() + Send + 'static) {
+    if !local::personal(said)
+        || crate::abilities::mode("remember") != crate::abilities::Mode::Automatic
+    {
         return;
     }
     let said = said.to_string();
     tokio::spawn(async move {
         let http = reqwest::Client::new();
         match local::learn(&http, &at, &said).await {
-            Ok(facts) => facts.iter().for_each(|f| {
-                let _ = persona::remember(f);
-            }),
+            Ok(facts) => {
+                let mut changed = false;
+                for fact in facts {
+                    if crate::abilities::mode("remember") != crate::abilities::Mode::Automatic {
+                        break;
+                    }
+                    match persona::remember(&said, &fact) {
+                        Ok(written) => changed |= written,
+                        Err(e) => log_error(&anyhow::Error::from(e).context("saving memory")),
+                    }
+                }
+                if changed {
+                    saved();
+                }
+            }
             Err(e) => log_error(&e.context("memory pass")),
         }
     });
@@ -343,6 +413,39 @@ pub fn erase_all() -> Result<()> {
             gone.with_context(|| format!("Couldn't erase {}", path.display()))?;
         }
     }
+    Ok(())
+}
+
+#[test]
+fn hud_is_a_resumable_chat_and_deletion_breaks_the_binding() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    migrate(&db)?;
+    let mut other = new_chat(&db)?;
+    add_turn(&mut db, &mut other, "Other", "Unrelated")?;
+    assert_eq!(hud_chat_id(&db)?, None);
+    let hud = add_hud_turn(&mut db, None, "First question", "First reply")?;
+    assert_eq!(chats(&db)?[0].title, "HUD · First question");
+    migrate(&db)?;
+    let id = hud_chat_id(&db)?.unwrap();
+    assert_eq!(id, hud.id);
+    let mut opened = chat(&db, id)?;
+    add_turn(&mut db, &mut opened, "Desktop follow-up", "Desktop reply")?;
+    opened.draft = "Unsent".into();
+    save_draft(&db, &opened)?;
+    for _ in 0..5 {
+        add_hud_turn(&mut db, Some(id), "More", "Reply")?;
+    }
+    let saved = chat(&db, id)?;
+    assert_eq!(saved.turns.len(), 7);
+    assert_eq!(saved.turns[1].0, "Desktop follow-up");
+    assert_eq!(saved.draft, "Unsent");
+    assert_eq!(chat(&db, other.id)?.turns, other.turns);
+    delete_chat(&db, id)?;
+    let replacement = new_chat(&db)?;
+    assert_eq!(replacement.id, id);
+    assert!(add_hud_turn(&mut db, Some(id), "Late", "Answer").is_err());
+    assert!(turns(&db, id)?.is_empty());
+    assert_ne!(add_hud_turn(&mut db, None, "Fresh", "Start")?.id, id);
     Ok(())
 }
 

@@ -144,7 +144,16 @@ const sound = (() => {
     source.start(now);
   }
 
+  let volumeTimer;
+  function syncWorldVolume() {
+    clearTimeout(volumeTimer);
+    volumeTimer=setTimeout(()=>window.__TAURI__?.core.invoke("world_volume",{
+      volume:prefs.touch ? prefs.volume : 0,
+    }).catch(report),100);
+  }
+  syncWorldVolume();
   function save() {
+    syncWorldVolume();
     try { localStorage.setItem(PREFS, JSON.stringify(prefs)); } catch {}
   }
 

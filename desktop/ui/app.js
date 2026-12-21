@@ -52,6 +52,7 @@ listen("ready", ({ payload }) => {
 listen("setup_error", ({ payload }) => {
   state.engine = { status: "error", stage: "", percent: null, error: payload };
   showEngine();
+  if (!$("#app").hidden) setupProblem(payload);
 });
 
 function showEngine() {
@@ -204,7 +205,8 @@ document.addEventListener("keydown", (e) => {
 $("#pick").onclick = () => choose();
 
 async function choose(model) {
-  const c = model || intro.data.choices[intro.pick];
+  const c = await checkCapacity(model || intro.data.choices[intro.pick]);
+  if (!c) return;
   intro.stops.forEach((s) => s());
   intro.stops = [];
   state.engine = { status: "loading", stage: "Starting", percent: null, error: "" };
@@ -227,7 +229,11 @@ function updateWake() {
 $("#name-input").addEventListener("input", updateWake);
 $("#name-form").onsubmit = (e) => { e.preventDefault(); if (!$("#wake").disabled) wake(); };
 $("#wake").onclick = wake;
-$("#retry").onclick = () => invoke("retry_setup");
+$("#retry").onclick = async () => {
+  const current = await invoke("look_now");
+  const choice = await checkCapacity({ id: current.model });
+  if (choice) await invoke("use_model", { id: choice.id });
+};
 $("#back-to-choose").onclick = async () => { await invoke("cancel_setup"); showChoices(); };
 $("#manual").onclick = () => pickManually();
 
@@ -258,12 +264,57 @@ async function pickManually() {
 
 async function enterApp(greet) {
   $("#app").hidden = false;
-  state.boot = await invoke("boot");
-  showLook(state.boot);
+  if (greet) state.boot = await invoke("boot");
+  applyPolicy(state.boot);
   const chats = await refreshChats();
   if (greet || !chats.length) await newChat();
   else await openChat(chats[0].id);
 }
+
+function applyPolicy(boot) {
+  const locked = boot.lockdown;
+  $("#lockdown-status").hidden = $("#lockdown-mark").hidden = !locked;
+  $("#message").spellcheck = $("#me-text").spellcheck = !locked;
+  showLook(boot);
+  if (locked && !boot.model) {
+    $(".status-text").textContent = "No model selected";
+  }
+}
+
+$("#lockdown-status").onclick = () => openPage("settings");
+
+async function changeLockdown(on) {
+  const message = on
+    ? "Only installed Twyn models and engines can run. Web search, Worldpapers, other model servers, downloads, updates, file and terminal tools, and routines will pause."
+    : "Twyn can access the network again. Saved tools, routines, and update preferences will resume.";
+  if (!await confirmDialog(`Turn ${on ? "on" : "off"} Lockdown?`,
+      `${message} This applies to both apps and stops current work.`, on ? "Go offline" : "Turn off")) return;
+  try { await invoke("set_lockdown", { on }); }
+  catch (e) { toast(`Couldn’t save Lockdown: ${e}`, 8000); }
+}
+
+listen("lockdown_changed", async ({ payload }) => {
+  if (!state.boot || $("#app").hidden) return location.reload();
+  state.boot.lockdown = payload;
+  $("#ask-password").value = "";
+  if (state.ask) closeAsk();
+  if (state.running) {
+    const pending = state.pending;
+    dropLive();
+    finishRun();
+    if (pending && !$("#message").value) $("#message").value = pending;
+  }
+  state.engine = { status: "idle", stage: "", percent: null, error: "" };
+  state.update = null;
+  $("#toast").hidden = true;
+  showEngine();
+  state.boot = await invoke("boot");
+  if (state.boot.fresh) return location.reload();
+  applyPolicy(state.boot);
+  if (state.page === "settings" || state.page === "models") await openPage(state.page);
+  if (drawer.dataset.tab === "abilities") await renderAbilities();
+  toast(payload ? "Lockdown is on · offline" : "Lockdown is off");
+});
 
 /** "48m ago", as on the terminal app's home screen. */
 function ago(seconds) {
@@ -293,6 +344,7 @@ async function refreshChats() {
 }
 
 function show(page) {
+  if (page !== "chat") clearMemoryNote();
   state.page = page;
   document.querySelectorAll("main .page").forEach((p) => (p.hidden = p.id !== `page-${page}`));
   document.querySelectorAll(".nav").forEach((b) => b.classList.toggle("on", b.dataset.page === page));
@@ -310,6 +362,12 @@ async function openChat(id) {
 async function newChat() {
   if (state.running) return toast("Your twyn is still answering. Stop it first.");
   state.chat = await invoke("new_chat");
+  if (state.boot.lockdown && !state.boot.model) {
+    show("chat");
+    renderChat();
+    refreshChats();
+    return toast("Lockdown is on. Choose an installed model in Settings.", 7000);
+  }
   startLive();
   show("chat");
   renderChat();
@@ -330,16 +388,16 @@ async function deleteChat(id, title) {
   }
 }
 
-/** The twyn's name, model and glass body in the chat header. */
+/** Keep the chat identity and glass body in sync. */
 function showLook(look) {
+  if (typeof look.auto_mode === "boolean") $("#auto-mark").hidden = !look.auto_mode;
   $(".twyn-name").textContent = look.name || "Twyn";
   $(".twyn-name-side").textContent = look.name || "";
-  $(".model-label").textContent = look.model_label;
   const key = `${look.shape} ${look.color}`;
   if (state.bodyKey === key) return;
   state.body?.stop();
   // A fresh canvas: a WebGL canvas can't be reused once its context is released.
-  const old = $(".twyn-glass"), canvas = h("canvas", { class: "twyn-glass", "aria-hidden": "true" });
+  const old = $(".chat-dock .twyn-glass"), canvas = h("canvas", { class: "twyn-glass", "aria-hidden": "true" });
   old.replaceWith(canvas);
   state.body = glass(canvas, { shape: look.shape, color: look.color, speed: 0.5, zoom: 0.75 });
   state.bodyKey = key;
@@ -384,6 +442,8 @@ function fillWaking(el) {
 }
 
 function startLive() {
+  clearMemoryNote();
+  clearTimeout(abilityPreview);
   state.running = true;
   state.body?.busy(true);
   state.live = { text: "", lines: [], host: "", waiting: false };
@@ -410,7 +470,7 @@ function toolActivity({ tool, target }) {
     case "read": return ["read", target ? `reading ${target}` : "reading a file"];
     case "write": return ["write", target ? `writing ${target}` : "writing a file"];
     case "command": return ["command", "running a command"];
-    case "memory": return ["memory", "remembered"];
+    case "memory": return ["memory", "saving a memory"];
     case "routine": return ["memory", "saving a routine"];
     default: return ["thinking", "working…"];
   }
@@ -418,6 +478,7 @@ function toolActivity({ tool, target }) {
 
 /** Draw a whole chat: only when one is opened. New messages are added one at a time. */
 function renderChat() {
+  clearMemoryNote();
   const box = $(".messages");
   const parts = [];
   for (const [said, reply] of state.chat.turns) {
@@ -508,6 +569,51 @@ function dropLive() {
   $("#live")?.remove();
 }
 
+let memoryFade, memoryClear;
+function clearMemoryNote() {
+  clearTimeout(memoryFade);
+  clearTimeout(memoryClear);
+  const note = $("#memory-note");
+  note.classList.remove("visible");
+  note.textContent = "";
+}
+
+function showMemoryNote() {
+  if (state.page !== "chat") return;
+  clearTimeout(memoryFade);
+  clearTimeout(memoryClear);
+  const note = $("#memory-note");
+  note.textContent = `${$(".twyn-name").textContent || "Twyn"} will remember that`;
+  note.classList.add("visible");
+  memoryFade = setTimeout(() => note.classList.remove("visible"), 2600);
+  memoryClear = setTimeout(clearMemoryNote, 5100);
+}
+
+listen("memory_saved", ({payload}) => {
+  if (state.chat?.id !== payload.chat || state.page !== "chat") return;
+  state.body?.strike();
+  showMemoryNote();
+});
+
+listen("hud_chat_saved", async ({payload:id}) => {
+  await refreshChats();
+  if (state.chat?.id !== id || state.running) return;
+  const saved = await invoke("open_chat", {id}).catch(()=>null);
+  if (!saved || state.chat?.id !== id || state.running) return;
+  state.chat = saved;
+  renderChat();
+});
+
+listen("world_approval", ({payload}) => {
+  if (payload.kind === "ask") askApproval(payload);
+  else if (payload.kind === "routine") askRoutine(payload);
+  else if (payload.kind === "closed" && state.ask?.world) closeAsk();
+  if (state.ask && payload.kind !== "closed") {
+    state.ask.world = true;
+    $("#ask .small").append(" · Worldpapers");
+  }
+});
+
 listen("run", ({ payload }) => {
   const { chat, event } = payload;
   if (!state.chat || chat !== state.chat.id) {
@@ -530,11 +636,6 @@ listen("run", ({ payload }) => {
     case "tool":
       if (event.phase === "start") act(...toolActivity(event));
       else act("thinking", "thinking…");
-      if (event.tool === "memory" && event.phase === "done") {
-        state.body?.strike();
-        toast(`${$(".twyn-name").textContent} will remember that`);
-        $("#toast").prepend(toolIcon("memory"));
-      }
       break;
     // The record names the site being read while a page loads.
     case "visit": state.live.host = hostOf(event.url); updateLive(); break;
@@ -574,6 +675,19 @@ async function send() {
   const box = $("#message");
   const text = box.value.trim();
   if (!text || state.running || !state.chat) return;
+  if (/^\/lockdown(?:\s|$)/i.test(text)) {
+    const arg = text.slice(9).trim().toLowerCase();
+    if (!["", "on", "off", "status"].includes(arg)) return toast("Usage: /lockdown [on|off|status]");
+    box.value = ""; grow();
+    const locked = state.boot.lockdown;
+    if (arg === "status" || arg === (locked ? "on" : "off")) return toast(`Lockdown is ${locked ? "on" : "off"}`);
+    return changeLockdown(!locked);
+  }
+  if (["/abilities", "/skills", "/debug", "/desktop"].includes(text.toLowerCase())) {
+    box.value = ""; grow();
+    if (text.toLowerCase() === "/desktop") return startCompanion();
+    return openDrawer(text.toLowerCase()==="/skills"?"abilities":text.toLowerCase().slice(1));
+  }
   box.value = "";
   grow();
   state.pending = text;
@@ -614,17 +728,32 @@ $("#message").addEventListener("keydown", (e) => {
 $("#new-chat").onclick = () => newChat();
 
 // The sidebar folds away (remembered for next time).
+const narrowPanels = matchMedia("(max-width: 1060px)");
+function syncChatsButton() {
+  const hidden = $("#app").classList.contains("collapsed") ||
+    (narrowPanels.matches && $("#app").classList.contains("debug-open"));
+  $("#chats").inert = hidden;
+  $("#expand").setAttribute("aria-expanded", String(!hidden));
+}
+narrowPanels.addEventListener("change", syncChatsButton);
 function setCollapsed(on) {
   $("#app").classList.toggle("collapsed", on);
+  syncChatsButton();
   try { localStorage.setItem("sidebar", on ? "hidden" : "shown"); } catch {}
 }
 try { setCollapsed(localStorage.getItem("sidebar") === "hidden"); } catch {}
-$("#collapse").onclick = () => setCollapsed(true);
-$("#expand").onclick = () => setCollapsed(false);
+function toggleChats() {
+  if (narrowPanels.matches && !drawer.inert) {
+    openDrawer("");
+    setCollapsed(false);
+  } else setCollapsed(!$("#app").classList.contains("collapsed"));
+  ($("#chats").inert ? $("#expand") : $("#collapse")).focus();
+}
+$("#collapse").onclick = $("#expand").onclick = toggleChats;
 document.addEventListener("keydown", (e) => {
   if (!(e.ctrlKey || e.metaKey) || $("#app").hidden) return;
   const k = e.key.toLowerCase();
-  if (k === "b") { e.preventDefault(); setCollapsed(!$("#app").classList.contains("collapsed")); }
+  if (k === "b") { e.preventDefault(); if (!e.repeat) toggleChats(); }
   if (k === "d") { e.preventDefault(); if (!e.repeat) toggleDebug(); }
 });
 document.querySelectorAll(".nav[data-page]").forEach((b) => (b.onclick = () => openPage(b.dataset.page)));
@@ -640,6 +769,9 @@ document.addEventListener("click", (e) => {
 // ── Questions from the twyn ───────────────────────────────────────────────────
 
 function askApproval(ev) {
+  $("#ask-summary").textContent = ev.explanation.summary;
+  $("#ask-risk").textContent = ev.explanation.level;
+  $("#ask-risk").dataset.risk = ev.explanation.risk;
   $("#ask .small").replaceChildren(toolIcon(actionFor(ev.label)[0]), "your twyn asks first");
   state.ask = { kind: "ask", id: ev.id };
   $(".ask-label").textContent = ev.label;
@@ -647,10 +779,13 @@ function askApproval(ev) {
   $("#ask-password").value = "";
   $("#ask-yes").textContent = "Allow";
   $("#ask").hidden = false;
-  (ev.password ? $("#ask-password") : $("#ask-yes")).focus();
+  (ev.password ? $("#ask-password") : $("#ask-no")).focus();
 }
 
 function askRoutine(ev) {
+  $("#ask-summary").textContent = "Saves a recurring task";
+  $("#ask-risk").textContent = "changes things";
+  $("#ask-risk").dataset.risk = "changes";
   state.ask = { kind: "routine", id: ev.id };
   $("#ask .small").replaceChildren(toolIcon("clock"), "set up a routine?");
   $(".ask-label").textContent = `${ev.message}\n\nWhen: ${ev.when}\nDoes: ${ev.action}\n\nRoutines run while Twyn is open.`;
@@ -799,12 +934,26 @@ function settingRow(title, what, ...controls) {
   return h("div", { class: "row-set" }, h("div", { class: "what" }, h("b", {}, title), what ? h("span", {}, what) : null), ...controls);
 }
 
+async function setAutoMode(model, on) {
+  if (on) {
+    const check = h("input", { type: "checkbox" });
+    const consent = h("label", { class: "auto-consent" }, check, "I understand it can change or delete things without asking.");
+    const warning = await invoke("auto_warning", { model });
+    if (!await confirmDialog("Turn on auto mode?", warning, "Turn on", consent, () => check.checked)) return;
+  }
+  await invoke("set_auto_mode", { model, on });
+  $("#auto-mark").hidden = !on;
+}
+
 async function renderSettings() {
   const s = await invoke("settings");
+  const locked = s.lockdown;
+  const lock = h("button", { class: `switch${locked ? " on" : ""}`, role: "switch",
+    "aria-checked": String(locked), "aria-label": "Lockdown", onclick: () => changeLockdown(!locked) });
   const page = $("#page-settings");
   const name = h("input", { type: "text", value: s.name || "", maxlength: 24, "aria-label": "Your twyn's name" });
   const saveName = async () => {
-    try { await invoke("rename", { name: name.value }); $(".twyn-name").textContent = name.value.trim(); toast(`Your twyn is now ${name.value.trim()}`); }
+    try { await invoke("rename", { name: name.value }); $(".twyn-name-side").textContent = $(".twyn-name").textContent = name.value.trim(); toast(`Your twyn is now ${name.value.trim()}`); }
     catch (e) { toast(String(e)); }
   };
   name.addEventListener("keydown", (e) => e.key === "Enter" && saveName());
@@ -816,18 +965,52 @@ async function renderSettings() {
     auto.setAttribute("aria-checked", String(on));
   };
   const updateText = h("span", {}, updateStatus());
+  const mode = h("button", { class: "switch", role: "switch", "aria-label": "Auto mode" });
+  function syncMode() {
+    mode.classList.toggle("on", !$("#auto-mark").hidden);
+    mode.setAttribute("aria-checked", String(!$("#auto-mark").hidden));
+  }
+  syncMode();
+  mode.onclick = async () => {
+    mode.disabled = true;
+    try { await setAutoMode(s.model, $("#auto-mark").hidden); syncMode(); }
+    catch (e) { toast(String(e)); }
+    finally { mode.disabled = false; mode.focus(); }
+  };
   const updateBtn = h("button", { onclick: () => updateAction(updateText, updateBtn) }, state.update?.installable ? "Install" : "Check now");
+  mode.disabled = auto.disabled = updateBtn.disabled = locked;
+  if (locked) {
+    auto.classList.remove("on");
+    auto.setAttribute("aria-checked", "false");
+    updateText.textContent = "Paused in Lockdown";
+  }
   const log = h("div", { class: "changelog", hidden: true });
   log.innerHTML = renderChangelog(s.changelog);
   const report = h("span", {}, "Versions, hardware and recent errors. Never your chats or Me page.");
   const lite = toggle(visuals.lite, (on) => visuals.set(on), "Performance mode");
   const savings = h("span", {}, "Measures this window with effects on and off, about 10 seconds.");
   const measure = h("button", { onclick: () => measureSavings(savings, measure, lite) }, "Measure");
+  const depths={quick:"Use the first search results.",standard:"Read up to two additional pages.",deep:"Follow up on gaps. Up to 20 searches and 30 automatic page reads."};
+  const depthText=h("span",{},locked?"Paused in Lockdown":depths[s.research]);
+  const depth=h("select",{"aria-label":"Web research depth",disabled:locked},
+    Object.keys(depths).map(d=>h("option",{value:d},d[0].toUpperCase()+d.slice(1))));
+  depth.value=s.research;
+  depth.onchange=async()=>{
+    depth.disabled=true;
+    try{await invoke("set_research",{depth:depth.value});s.research=depth.value;depthText.textContent=depths[s.research];}
+    catch(e){depth.value=s.research;toast(String(e));}
+    finally{depth.disabled=locked;}
+  };
 
   page.replaceChildren(h("div", { class: "settings" },
     h("h2", {}, "Settings"),
+    settingRow("Lockdown", locked ? "Offline in both apps. Only installed Twyn models can run. Web search, Worldpapers, updates, file and terminal tools, and routines are paused." : "Keep both apps offline. Use installed Twyn models only.", lock),
     settingRow("Your twyn's name", null, name, h("button", { onclick: saveName }, "Save")),
-    settingRow("Model", s.model_label, h("button", { onclick: () => openPage("models") }, "Change")),
+    settingRow("Worldpapers", locked ? "Paused in Lockdown" : "Place your twyn in the current world. Tap it there for a separate conversation.", h("button",{disabled:locked,onclick:startCompanion},"Set up")),
+    settingRow("Abilities", "Choose which tools your twyn can use.", h("button",{onclick:()=>openDrawer("abilities")},"Manage")),
+    settingRow("Web research",depthText,depth),
+    settingRow("Model", s.model_label || "Choose an installed model", h("button", { onclick: () => openPage("models") }, "Change")),
+    settingRow("Auto mode", "Runs common commands and saves files without asking. Still asks for administrator access and sensitive actions.", mode),
     settingRow("Me", "Your name, interests, and what your twyns know about you", h("button", { onclick: () => openPage("me") }, "Open")),
     settingRow("This computer", s.hardware),
     h("h3", {}, "Sound"),
@@ -840,10 +1023,10 @@ async function renderSettings() {
     h("h3", {}, "Updates"),
     settingRow("Check automatically", "Looks for a new version once a day. Only asks GitHub which version is newest; nothing installs without you.", auto),
     h("div", { class: "row-set" }, h("div", { class: "what" }, h("b", {}, "Update"), updateText), updateBtn),
-    settingRow("What's new", `Version ${s.version}`, h("button", { onclick: () => (log.hidden = !log.hidden) }, "Release notes")),
+    settingRow("What's new", `Version ${s.version}`, state.boot.tour.length ? h("button", { onclick: showTour }, "Replay tour") : null, h("button", { onclick: () => (log.hidden = !log.hidden) }, "Release notes")),
     log,
     h("h3", {}, "Help"),
-    settingRow("Send feedback", "Tell us what broke or what you'd like. Opens a form on GitHub.", h("button", { onclick: () => invoke("feedback").catch((e) => toast(String(e))) }, "Open")),
+    settingRow("Send feedback", "Tell us what broke or what you'd like. Opens a form on GitHub.", h("button", { disabled: locked, onclick: () => invoke("feedback").catch((e) => toast(String(e))) }, "Open")),
     h("div", { class: "row-set" }, h("div", { class: "what" }, h("b", {}, "Problem report"), report), h("button", {
       onclick: async () => {
         const [path, copied] = await invoke("problem_report");
@@ -880,28 +1063,35 @@ async function updateAction(text, btn) {
     if (!u.installable) return invoke("open_link", { url: u.page });
     return installUpdate(text, btn);
   }
-  state.update = { checking: true };
+  const check = state.update = { checking: true };
   text.textContent = updateStatus();
   try {
     const found = await invoke("check_update");
+    if (state.update !== check) return;
     state.update = found ? found : { none: true };
-  } catch (e) { state.update = { error: String(e) }; }
+  } catch (e) {
+    if (state.update !== check) return;
+    state.update = { error: String(e) };
+  }
   text.textContent = updateStatus();
   btn.textContent = state.update.installable ? "Install" : state.update.version ? "Open releases" : "Check again";
 }
 
 async function installUpdate(text, btn) {
-  state.update.installing = true;
+  const update = state.update;
+  update.installing = true;
   if (btn) btn.disabled = true;
   const off = await listen("update_progress", ({ payload }) => {
-    state.update.percent = payload;
+    if (state.update !== update) return;
+    update.percent = payload;
     if (text) text.textContent = updateStatus();
   });
   if (text) text.textContent = updateStatus();
   try {
     await invoke("install_update"); // restarts the app when it's done
   } catch (e) {
-    state.update.installing = false;
+    if (state.update !== update) return;
+    update.installing = false;
     toast(String(e));
     if (btn) btn.disabled = false;
     if (text) text.textContent = updateStatus();
@@ -909,6 +1099,7 @@ async function installUpdate(text, btn) {
 }
 
 listen("update_available", ({ payload }) => {
+  if (state.boot?.lockdown) return;
   state.update = payload;
   const t = $("#toast");
   t.replaceChildren(
@@ -947,12 +1138,21 @@ function modelRow(r, onUse) {
 
 async function renderModels() {
   const rows = await invoke("model_list");
+  $("#page-models header p").textContent = state.boot.lockdown
+    ? (rows.length ? "Lockdown · installed Twyn models only." : "No installed models. Turn off Lockdown in Settings to download a model and engine.")
+    : "Smallest first. Twyn marks the ones that fit this computer.";
   $("#page-models .model-list").replaceChildren(...rows.map((r) => modelRow(r, async () => {
     try {
-      await invoke("use_model", { id: r.id });
-      state.boot.model = r.id;
-      $(".model-label").textContent = r.label;
-      toast(r.installed ? `Switching to ${r.label}` : `Downloading ${r.label}. You can keep chatting once it's ready.`);
+      const selected = await checkCapacity(r);
+      if (!selected) return;
+      const confirmAuto = !$("#auto-mark").hidden && state.boot.model !== selected.id;
+      await invoke("use_model", { id: selected.id });
+      state.boot.model = selected.id;
+      if (confirmAuto) {
+        $("#auto-mark").hidden = true;
+        await setAutoMode(selected.id, true);
+      }
+      toast(selected.installed ? `Switching to ${selected.label}` : `Downloading ${selected.label}. You can keep chatting once it's ready.`);
       renderModels();
     } catch (e) { toast(String(e)); }
   })));
@@ -984,7 +1184,7 @@ function confirmDialog(title, text, yes, extra, valid = () => true) {
     }
     modal.addEventListener("keydown", (e) => e.key === "Escape" && done(false));
     document.body.append(modal);
-    (extra || yesBtn).focus();
+    (extra?.querySelector("input") || extra || yesBtn).focus();
   });
 }
 
@@ -1008,7 +1208,10 @@ function toast(text, ms = 4000) {
     applyLite();
     if (state.boot.busy_elsewhere) { $("#elsewhere").hidden = false; return; }
     if (state.boot.fresh) await runIntro();
-    else await enterApp(false);
+    else {
+      await enterApp(false);
+      if (state.boot.show_tour) showTour();
+    }
   } catch (e) {
     document.body.append(h("div", { class: "modal" }, h("div", { class: "card glass" }, h("h2", {}, "Twyn couldn't start"), h("p", { class: "dim" }, String(e)))));
   }
@@ -1017,33 +1220,48 @@ function toast(text, ms = 4000) {
 // ── Debug ─────────────────────────────────────────────────────────────────────
 
 const drawer = $("#debug");
-const debugButtons = document.querySelectorAll('[aria-controls="debug"]');
+const toolsButton = $("#expand-tools");
+let lastTool = "abilities";
 const traces = { cpu: [], gpu: [], vram: [] };
 let sampling = false, debugTimer = 0;
 
 function toggleDebug() {
-  const open = $("#app").classList.toggle("debug-open");
+  openDrawer(!drawer.inert && drawer.dataset.tab === "debug" ? "" : "debug");
+}
+
+function openDrawer(tab) {
+  const open = !!tab;
+  drawer.dataset.tab = tab;
+  $("#app").classList.toggle("debug-open",open);
+  syncChatsButton();
+  $(".instruments").hidden = $("#signal").hidden = tab !== "debug";
+  $("#abilities").hidden = tab !== "abilities";
+  $("#tab-abilities").setAttribute("aria-pressed",String(tab==="abilities"));
+  $("#tab-debug").setAttribute("aria-pressed",String(tab==="debug"));
+  if (tab==="abilities") renderAbilities();
   drawer.inert = !open;
-  debugButtons.forEach(b => b.setAttribute("aria-expanded", String(open)));
+  toolsButton.setAttribute("aria-expanded", String(open));
   if (open) {
+    lastTool = tab;
     $("#signal").textContent = "…";
-    $("#close-debug").focus();
+    $(`#tab-${tab}`).focus();
   } else {
-    const visible = [...debugButtons].reverse().find(b => b.offsetWidth && !b.closest(".collapsed .side"));
-    visible?.focus();
+    toolsButton.focus();
   }
   watchDebug();
 }
-for (const button of debugButtons) button.onclick = toggleDebug;
-$("#close-debug").onclick = toggleDebug;
+toolsButton.onclick = () => openDrawer(lastTool);
+$("#close-debug").onclick = () => openDrawer("");
+$("#tab-abilities").onclick = () => openDrawer("abilities");
+$("#tab-debug").onclick = () => openDrawer("debug");
 document.addEventListener("keydown", e => {
-  if (e.key === "Escape" && !e.repeat && !drawer.inert && !$(".modal:not([hidden])")) toggleDebug();
+  if (e.key === "Escape" && !e.repeat && !drawer.inert && !$(".modal:not([hidden])")) openDrawer("");
 }, true);
 document.addEventListener("visibilitychange", watchDebug);
 
 async function watchDebug() {
   clearTimeout(debugTimer);
-  if (drawer.inert || document.hidden) {
+  if (drawer.dataset.tab !== "debug" || document.hidden) {
     for (const list of Object.values(traces)) list.length = 0;
     return;
   }
@@ -1051,7 +1269,7 @@ async function watchDebug() {
   sampling = true;
   try {
     const data = await invoke("debug_snapshot");
-    if (!drawer.inert && !document.hidden) {
+    if (drawer.dataset.tab === "debug" && !document.hidden) {
       renderDebug(data);
     }
   } catch (err) {
@@ -1060,7 +1278,7 @@ async function watchDebug() {
   } finally {
     sampling = false;
     // Performance mode samples less often; a closed drawer doesn't sample at all.
-    if (!drawer.inert && !document.hidden) debugTimer = setTimeout(watchDebug, visuals.lite ? 3000 : 1000);
+    if (drawer.dataset.tab === "debug" && !document.hidden) debugTimer = setTimeout(watchDebug, visuals.lite ? 3000 : 1000);
   }
 }
 
@@ -1147,6 +1365,7 @@ function renderDebug(d) {
   $("#signal").className = d.running ? "busy" : "";
   const row = (k, v) => h("div", { class: "line" }, h("span", { class: "k" }, k), h("span", { class: "v" }, v));
   $("#system-info").replaceChildren(row("hardware", d.hardware), row("data", d.data_dir),
+    ...(g ? [] : [row("graphics", "live readings aren't available on this computer yet")]),
     row("replies", `${d.requests}${d.errors ? ` · ${d.errors} failed` : ""}`),
     ...(e ? [row("address", e.url)] : []));
   const log = $("#debug .log");

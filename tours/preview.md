@@ -1,0 +1,3 @@
+- Web research: choose Quick, Standard or Deep in Settings.
+- Worldpapers HUD approvals: review a command and decline it without leaving the desktop.
+- Lockdown: pause online tools and keep using installed models.

@@ -8,53 +8,86 @@ function escapeHtml(s) {
 }
 
 /** Inline marks on already-escaped text: code, bold, italics and web links. */
-function inline(s) {
-  const codes = [];
-  s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
-  s = s
-    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .replace(/(^|[\s(])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>")
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a data-href="$2">$1</a>')
-    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+[^\s<).,;:!?])/g, '$1<a data-href="$2">$2</a>');
-  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[+i]}</code>`);
+function inline(s, native=false, depth=0) {
+  if(depth>3)return s;
+  // Only scan escaped input. Never run another replacement on generated tags.
+  const token=/`([^`\n]+)`|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<)]+[^\s<).,;:!?])|(\*\*|__)([^\n]+?)\5|(^|[\s(])([*_])([^\s*_][^*_\n]*?)\8(?=$|[\s.,;:!?)])/g;
+  return s.replace(token,(_,code,title,url,plain,bold,strong,prefix,em,italic)=>{
+    if(code)return native?`<tt>${code}</tt>`:`<code>${code}</code>`;
+    if(url||plain)return native?`<span foreground="#9fe0ff">${title||plain}</span>${title?` (${url})`:""}`:
+      `<a data-href="${url||plain}">${title||plain}</a>`;
+    if(bold)return `<b>${inline(strong,native,depth+1)}</b>`;
+    return `${prefix}<i>${inline(italic,native,depth+1)}</i>`;
+  });
 }
 
 const TRAIL = [["› ", "run"], ["✓ ", "ok"], ["✗ ", "no"], ["! ", "warn"]];
 
-function renderReply(text) {
+/** Emoji characters, as the core filters them (see is_emoji in src/local.rs). */
+const EMOJI = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{26FF}\u{2705}\u{2728}\u{274C}\u{274E}\u{2753}-\u{2755}\u{2757}\u{2763}\u{2764}\u{2795}-\u{2797}\u{27B0}\u{27BF}\u{2B50}\u{2B55}\u{2B1B}\u{2B1C}\u{200D}\u{FE0F}]/gu;
+
+function renderReply(text,native=false) {
   const out = [];
   let para = [], list = null, fence = null;
-  const flushPara = () => { if (para.length) out.push(`<p>${inline(para.join("<br>"))}</p>`); para = []; };
-  const flushList = () => { if (list) out.push(`<${list.tag}>${list.items.map((i) => `<li>${inline(i)}</li>`).join("")}</${list.tag}>`); list = null; };
-  for (const raw of text.split("\n")) {
-    const line = escapeHtml(raw);
+  const fmt = s=>inline(s,native);
+  const flushPara = () => {
+    if (para.length) out.push(native?para.map(fmt).join("\n"):`<p>${para.map(fmt).join("<br>")}</p>`);
+    para=[];
+  };
+  const flushList = () => {
+    if(!list)return;
+    out.push(native?list.items.map(({n,value})=>`<span foreground="#9fe0ff">${n||"•"}</span>  ${fmt(value)}`).join("\n"):
+      `<${list.tag}>${list.items.map(({n,value})=>`<li${n?` value="${parseInt(n,10)}"`:""}>${fmt(value)}</li>`).join("")}</${list.tag}>`);
+    list=null;
+  };
+  const flushFence=()=>{
+    const code=fence.lines.join("\n");
+    out.push(native?`<tt>${code}</tt>`:`<pre><code>${code}</code></pre>`);
+    fence=null;
+  };
+  for (const raw of text.replace(/\r\n?/g,"\n").split("\n")) {
     if (fence !== null) {
-      if (/^\s*(```|~~~)/.test(raw)) { out.push(`<pre><code>${fence.join("\n")}</code></pre>`); fence = null; }
-      else fence.push(line);
+      if (raw.trim()===fence.marker) flushFence();
+      else fence.lines.push(escapeHtml(raw));
       continue;
     }
-    if (/^\s*(```|~~~)/.test(raw)) { flushPara(); flushList(); fence = []; continue; }
+    const marker=/^\s*(`{3,}|~{3,})/.exec(raw);
+    if (marker) { flushPara(); flushList(); fence = {marker:marker[1],lines:[]}; continue; }
     const trail = TRAIL.find(([m]) => raw.trimStart().startsWith(m));
-    if (trail) { flushPara(); flushList(); out.push(`<div class="step ${trail[1]}">${line.trim()}</div>`); continue; }
+    if (trail) { flushPara(); flushList(); out.push(native?`<tt>${escapeHtml(raw)}</tt>`:`<div class="step ${trail[1]}">${escapeHtml(raw.trim())}</div>`); continue; }
+    const line = escapeHtml(raw.split(/(`[^`]*`)/).map((s,i)=>i%2?s:s.replace(EMOJI,"")).join(""));
     if (!raw.trim()) { flushPara(); flushList(); continue; }
-    const heading = /^#{1,4}\s+(.*)/.exec(line);
-    if (heading) { flushPara(); flushList(); out.push(`<h3>${inline(heading[1])}</h3>`); continue; }
-    const bullet = /^\s*[-*•]\s+(.*)/.exec(line);
-    const numbered = /^\s*\d+[.)]\s+(.*)/.exec(line);
+    const heading = /^\s*(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/.exec(line);
+    const standalone=/^\s*(\*\*|__)(.{1,78}?)\1\s*$/.exec(line);
+    if (heading||standalone) {
+      flushPara(); flushList();
+      const level=heading?Math.min(heading[1].length,3):3;
+      const body=fmt((heading||standalone)[2]);
+      out.push(native?`<span size="${level===1?"x-large":"large"}" weight="bold">${body}</span>`:`<h${level}>${body}</h${level}>`);continue;
+    }
+    if(/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)){
+      flushPara();flushList();if(!native)out.push("<hr>");continue;
+    }
+    if(/^\s*&gt; /.test(line)){
+      flushPara();flushList();const quote=fmt(line.replace(/^\s*&gt; /,""));
+      out.push(native?`<i>${quote}</i>`:`<blockquote>${quote}</blockquote>`);continue;
+    }
+    const bullet = /^\s*[-+*•]\s+(.*)/.exec(line);
+    const numbered = /^\s*(\d{1,6})[.)]\s+(.*)/.exec(line);
     if (bullet || numbered) {
       flushPara();
       const tag = bullet ? "ul" : "ol";
       if (list && list.tag !== tag) flushList();
       list = list || { tag, items: [] };
-      list.items.push((bullet || numbered)[1]);
+      list.items.push({n:numbered?numbered[1]+".":"",value:bullet?bullet[1]:numbered[2]});
       continue;
     }
     flushList();
     para.push(line);
   }
-  if (fence !== null) out.push(`<pre><code>${fence.join("\n")}</code></pre>`);
+  if (fence !== null) flushFence();
   flushPara(); flushList();
-  return out.join("");
+  return out.join(native?"\n\n":"");
 }
 
 /** A site's name for the search animation, like "en.wikipedia.org". */

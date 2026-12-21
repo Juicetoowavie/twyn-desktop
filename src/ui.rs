@@ -159,7 +159,7 @@ pub fn set_theme(name: &str) {
 }
 
 /// TWYN_REDUCED_MOTION: calmer screen, fewer redraws, no twinkling sky.
-fn reduced_motion() -> bool {
+pub fn reduced_motion() -> bool {
     std::env::var_os("TWYN_REDUCED_MOTION").is_some_and(|v| !v.is_empty())
 }
 
@@ -301,9 +301,120 @@ pub fn th() -> &'static Theme {
 
 const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
+pub fn tour(f: &mut Frame, index: usize) {
+    use twyn::tour::{SCENES, Visual};
+    let area = f.area();
+    f.render_widget(Block::new().bg(th().bg).fg(th().text), area);
+    stars(f, area, th().bg);
+    let slide = &SCENES[index];
+    let mut col = centered(area, 62);
+    col.y += area.height.saturating_sub(22) / 2;
+    col.height = area.bottom().saturating_sub(col.y).min(22);
+    let [heading, art, copy, keys] = Layout::vertical([
+        Constraint::Length(2),
+        Constraint::Length(col.height.saturating_sub(10)),
+        Constraint::Min(4),
+        Constraint::Length(2),
+    ])
+    .areas(col);
+    f.render_widget(
+        Line::from(format!(
+            "TWYN  {}    {}/{}",
+            twyn::changelog::VERSION,
+            index + 1,
+            SCENES.len()
+        ))
+        .centered()
+        .fg(th().accent),
+        heading,
+    );
+    let t = if reduced_motion() {
+        0.
+    } else {
+        (now_ms() % 12000) as f32 * std::f32::consts::TAU / 12000.
+    };
+    let scale = (art.height as f32 * 0.43).min(art.width as f32 / 5.);
+    let mut point = |x: f32, y: f32, bright: bool| {
+        let x = (art.x as f32 + art.width as f32 * 0.5 + x * scale * 2.).round() as u16;
+        let y = (art.y as f32 + art.height as f32 * 0.5 + y * scale).round() as u16;
+        if art.contains(Position::new(x, y)) {
+            f.buffer_mut()[(x, y)]
+                .set_symbol(if bright { "●" } else { "·" })
+                .set_fg(if bright { th().accent } else { th().dim });
+        }
+    };
+    for i in 0..100 {
+        let a = i as f32 * std::f32::consts::TAU / 100.;
+        match slide.visual {
+            Visual::Globe => {
+                point(a.cos(), a.sin(), true);
+                for j in 0..4 {
+                    point(
+                        a.cos() * (t + j as f32 * std::f32::consts::FRAC_PI_4).sin(),
+                        a.sin(),
+                        false,
+                    );
+                }
+            }
+            Visual::Orbit => {
+                point(a.cos(), a.sin() * 0.42 + a.cos() * 0.28, false);
+                point(a.cos() * 0.48, a.sin() * 0.48, true);
+            }
+            Visual::Pulse => {
+                let x = i as f32 / 50. - 1.;
+                point(x, (x * 10. - t * 6.).sin() * (-3. * x * x).exp(), true);
+            }
+        }
+    }
+    if matches!(slide.visual, Visual::Orbit) {
+        point(t.cos(), t.sin() * 0.42 + t.cos() * 0.28, true);
+    }
+    f.render_widget(
+        Paragraph::new(vec![
+            Line::from(if slide.steps.is_empty() {
+                slide.title.clone()
+            } else {
+                slide.steps.join(" → ")
+            })
+            .bold(),
+            Line::default(),
+            Line::from(slide.detail.as_str()),
+        ])
+        .centered()
+        .wrap(Wrap { trim: true })
+        .fg(th().text),
+        copy,
+    );
+    f.render_widget(
+        Line::from(if index + 1 == SCENES.len() {
+            "← Back   Enter Finish"
+        } else if index == 0 {
+            "Enter Next   Esc Skip"
+        } else {
+            "← Back   Enter Next   Esc Skip"
+        })
+        .centered()
+        .fg(th().accent),
+        keys,
+    );
+}
+
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
     f.render_widget(Block::new().bg(th().bg).fg(th().text), area);
+    let area = if app.locked && area.height > 1 {
+        let [badge, rest] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+        f.render_widget(
+            Line::from(" Lockdown · offline   /lockdown or Settings ")
+                .fg(th().accent)
+                .bg(th().raised),
+            badge,
+        );
+        rest
+    } else {
+        area
+    };
     if app.routines.open || app.routines.pending.is_some() {
         let (title, text) = if let Some((p, _)) = &app.routines.pending {
             (
@@ -373,7 +484,9 @@ pub fn draw(f: &mut Frame, app: &App) {
         } else {
             "Arrows    Choose chat\nEnter     Open / start\nDelete    Remove chat"
         };
-        let keys = format!("{text}\nF2        Models\nF3        Routines\nCtrl+Q    Quit");
+        let keys = format!(
+            "{text}\n/lockdown Offline mode\nF2        Models\nF3        Routines\nCtrl+Q    Quit"
+        );
         let h = area.height.min(keys.lines().count() as u16 + 2);
         let card = centered(
             Rect {
@@ -828,15 +941,22 @@ fn chat(f: &mut Frame, area: Rect, app: &App, i: usize) {
         },
         None => app.model.clone().fg(th().dim),
     };
+    let marker = if !app.locked && crate::tools::auto() {
+        " auto"
+    } else {
+        ""
+    };
     let title = fit(
         &c.title,
-        (top.width as usize).saturating_sub(right.width() + 14),
+        (top.width as usize).saturating_sub(right.width() + 14 + marker.len()),
     );
-    let pad = (top.width as usize).saturating_sub(9 + title.width() + right.width() + 2);
+    let pad =
+        (top.width as usize).saturating_sub(9 + title.width() + right.width() + 2 + marker.len());
     f.render_widget(
         Line::from(vec![
             " ◈ ".fg(th().accent).bold(),
             "twyn".bold(),
+            marker.fg(th().accent),
             "  ".into(),
             title.fg(th().dim),
             " ".repeat(pad).into(),
@@ -946,7 +1066,7 @@ fn chat(f: &mut Frame, area: Rect, app: &App, i: usize) {
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(Style::new().fg(th().warn))
-            .title(" twyn wants to ".fg(th().warn).bold());
+            .title(" Allow this? ".fg(th().warn).bold());
         let inner = block.inner(card_area);
         f.render_widget(block, card_area);
         let text_area = Rect {
@@ -1285,6 +1405,11 @@ fn models(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete:
             .fg(th().dim),
         ),
     ];
+    if rows.is_empty() && app.locked {
+        l.push(Line::from(
+            "  No local models. Turn off Lockdown in Settings to download one.".fg(th().warn),
+        ));
+    }
     for (n, r) in rows.iter().enumerate() {
         let on = n == selected;
         let skill = match r.score {
@@ -1381,7 +1506,9 @@ fn models(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete:
             ..col
         },
     );
-    let hint = if app.download.is_some() {
+    let hint = if app.locked {
+        "Lockdown · Enter use installed model · Del remove · Esc back"
+    } else if app.download.is_some() {
         "↑↓ choose · C cancel download · T test · Del remove · Esc back"
     } else {
         "↑↓ choose · Enter download & use · T test · Del remove · Esc back"

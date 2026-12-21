@@ -72,7 +72,7 @@ pub fn due(db: &Connection) -> bool {
     let last: i64 = store::get(db, "update_checked")
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    automatic(db) && now() - last >= CHECK_EVERY
+    !crate::lockdown::enabled() && automatic(db) && now() - last >= CHECK_EVERY
 }
 
 /// Remember that a check happened, so automatic checks wait a day for the next one.
@@ -88,6 +88,10 @@ pub fn self_updating() -> bool {
 
 /// The newest release, if it's newer than this program.
 pub async fn check(http: &Client) -> Result<Option<Release>> {
+    crate::lockdown::online(check_online(http)).await?
+}
+
+async fn check_online(http: &Client) -> Result<Option<Release>> {
     // The list (not /releases/latest) so preview releases count while Twyn is in alpha.
     let list: Value = http
         .get(format!(
@@ -157,6 +161,7 @@ fn build_name(version: &str) -> String {
 /// Download a release, check it, and put it in place of this program. The new version runs
 /// from the next start. Returns where it was installed.
 pub async fn install(http: &Client, release: &Release, progress: &Progress) -> Result<PathBuf> {
+    crate::lockdown::require_online()?;
     ensure!(
         self_updating(),
         "This copy of Twyn was built from source; update it the same way"
@@ -167,14 +172,22 @@ pub async fn install(http: &Client, release: &Release, progress: &Progress) -> R
             release.version
         );
     };
-    let get = |url: &str| {
-        http.get(url)
-            .header("User-Agent", format!("twyn/{VERSION}"))
-            .timeout(Duration::from_secs(60))
-            .send()
+    let get = async |url: &str| -> Result<String> {
+        crate::lockdown::online(async {
+            Ok(http
+                .get(url)
+                .header("User-Agent", format!("twyn/{VERSION}"))
+                .timeout(Duration::from_secs(60))
+                .send()
+                .await?
+                .error_for_status()?
+                .text()
+                .await?)
+        })
+        .await?
     };
-    let sums = get(&f.sums).await?.error_for_status()?.text().await?;
-    let signature = get(&f.signature).await?.error_for_status()?.text().await?;
+    let sums = get(&f.sums).await?;
+    let signature = get(&f.signature).await?;
     verify(sums.as_bytes(), &signature, PUBLIC_KEY)?;
     let sha = expected_sha(&sums, &f.name)
         .with_context(|| format!("{} isn't in the release's checksum list", f.name))?;
@@ -201,6 +214,7 @@ pub async fn install(http: &Client, release: &Release, progress: &Progress) -> R
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))?;
     }
+    crate::lockdown::require_online()?;
     self_replace::self_replace(&file).context("Couldn't put the update in place")?;
     let _ = std::fs::remove_file(&file);
     Ok(std::env::current_exe()?)
