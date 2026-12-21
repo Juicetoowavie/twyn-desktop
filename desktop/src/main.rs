@@ -315,6 +315,7 @@ fn remove_model(t: State<'_, Arc<Twyn>>, id: String) -> Res<()> {
         for f in &m.files {
             std::fs::remove_file(f).map_err(text)?;
         }
+        models::prune_helpers();
     }
     Ok(())
 }

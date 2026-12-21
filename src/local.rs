@@ -375,7 +375,13 @@ pub fn window_start(history: &[(String, String)], memory: &Memory, input: &str) 
 /// the new message. Sized to the model, so long chats stay coherent on any hardware.
 pub fn context_with(history: &[(String, String)], input: &str, memory: &Memory) -> Vec<Value> {
     let start = window_start(history, memory, input);
-    let mut system = system_prompt(history.is_empty());
+    let greeting = input
+        .trim()
+        .trim_end_matches(['!', '.', '?'])
+        .to_ascii_lowercase();
+    let mut system = system_prompt(
+        history.is_empty() && matches!(greeting.as_str(), "" | "hi" | "hello" | "hey"),
+    );
     system.push_str("\nYou are running in Twyn, a local AI assistant with shared desktop, terminal and Worldpapers chat history. Only use tools actually available to you. You cannot see the screen.");
     if memory.surroundings.is_empty() {
         system.push_str(" Current interface: Twyn terminal.");
@@ -838,6 +844,8 @@ fn machine_probe(asked: &str, previous: Option<&str>, os: &str) -> Option<&'stat
     let direct = accepted.is_some()
         || [
             "check ",
+            "can you check ",
+            "could you check ",
             "show ",
             "look at ",
             "what gpu",
@@ -903,6 +911,28 @@ fn process_command(os: &str) -> &'static str {
         }
         _ => "ps -eo rss,comm --sort=-rss | head -n 9",
     }
+}
+
+// ps reports RSS in KiB without labeling the unit. Give the model and the
+// evidence check the same labeled rows, with no model-side conversion.
+fn process_rows(output: &str) -> String {
+    output
+        .lines()
+        .map(|line| {
+            if let Some((rss, name)) = line.trim().split_once(char::is_whitespace)
+                && let Ok(kib) = rss.parse::<u64>()
+            {
+                let mib = format!("{:.2}", kib as f64 / 1024.);
+                return format!(
+                    "{}: {kib} KiB ({} MiB)",
+                    name.trim(),
+                    mib.trim_end_matches('0').trim_end_matches('.')
+                );
+            }
+            line.to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Plain questions about this computer that one read-only command answers, and that command
@@ -1232,8 +1262,13 @@ impl Evidence {
         }
         let matched = |targets: &[String]| {
             targets.iter().any(|path| {
-                text.split(|c: char| c.is_whitespace() || "`'\",:;".contains(c))
-                    .any(|w| w.trim_end_matches(['.', '!']) == path)
+                text.split('`')
+                    .skip(1)
+                    .step_by(2)
+                    .any(|field| field == path)
+                    || text
+                        .split(|c: char| c.is_whitespace() || "`'\",;".contains(c))
+                        .any(|w| w.trim_end_matches(['.', '!']) == path)
             })
         };
         let supported_change = if deletion_claim(text) {
@@ -1876,9 +1911,14 @@ async fn explain_result(
             return Ok(());
         }
         if attempt == 0 {
-            messages.last_mut().unwrap()["content"] = json!(
+            let retry = if !evidence.removals.is_empty() {
+                "Report only the verified removal in one sentence. Use the exact target in backticks. No other claims."
+            } else if !evidence.readings.is_empty() {
+                "Briefly report the confirmed readings only. Use a separate bullet for each row. Copy numbers and units exactly from that row. No numbering, calculations, speculation, commands or extra commentary."
+            } else {
                 "In one short sentence, explain what remains uncertain and suggest a useful next step. Omit figures, commands, raw errors and claims that you performed actions. Do not use tools."
-            );
+            };
+            messages.last_mut().unwrap()["content"] = json!(retry);
         }
     }
     tx.send(Update::Step(
@@ -2273,6 +2313,13 @@ pub async fn agent(
                 short(&out, 160)
             )))?;
             // Only an action that really ran counts; failed or declined calls don't.
+            if ok
+                && name == "run_command"
+                && cfg!(unix)
+                && tools::arg(args, "command") == process_command(std::env::consts::OS)
+            {
+                out = process_rows(&out);
+            }
             if ok {
                 evidence.success(name, args, &out);
             } else if status == Outcome::Failed {
@@ -2296,6 +2343,17 @@ pub async fn agent(
             let content = if (admin || probe.is_some()) && !local {
                 format!(
                     "{status:?}. Private diagnostic output withheld from the remote model. Refer the user to Activity."
+                )
+            } else if ok
+                && name == "run_command"
+                && let Some(target) = tools::removal_target(cmd)
+            {
+                format!(
+                    "Verified removal of {target}: it existed before and was absent after the command."
+                )
+            } else if ok && name == "run_command" && built_in_check(cmd) {
+                format!(
+                    "Current reading. Report the relevant rows directly, with the exact numbers and units shown. Do not convert or round numbers or speculate about capacity.\n{out}"
                 )
             } else if ok {
                 out
@@ -2977,7 +3035,27 @@ async fn administrator_requests_never_start_on_decline() {
 }
 
 #[test]
+fn verified_windows_path_keeps_drive_and_spaces() {
+    let mut e = Evidence::default();
+    e.success(
+        "write_file",
+        &json!({"path":r"C:\Temp\my note.txt"}),
+        "Saved",
+    );
+    assert!(!e.unsupported(r"I saved `C:\Temp\my note.txt`."));
+    assert!(e.unsupported(r"I saved `D:\Temp\my note.txt`."));
+}
+
+#[test]
 fn hud_measurements_require_current_evidence() {
+    assert_eq!(
+        machine_probe("Can you check my GPU?", None, "linux"),
+        Some(gpu_command("linux"))
+    );
+    assert_eq!(
+        process_rows("RSS COMMAND\n 524288 editor"),
+        "RSS COMMAND\neditor: 524288 KiB (512 MiB)"
+    );
     let offer =
         Some("I don't know. Want me to check the GPU and see how much headroom is actually there?");
     assert!(

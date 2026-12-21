@@ -34,3 +34,8 @@
 2026-12-21 13:02 | Twyn (permissions, local) | Allowed fixed probes and selected read-only diagnostics in Auto, explained remaining prompts, refreshed the mode badge and hardened shell startup and pipeline status.
 2026-12-21 13:02 | Twyn (agent, local) | Replaced canned command reports with model explanations, checked measurements by output row and limited failed local reads to one alternative under normal permissions.
 2026-12-21 13:02 | Twyn (tests, local) | Added isolated diagnostic, recovery, blocked mutation, partial failure and tool-free explanation replays; documented recovery and Auto behavior.
+2026-12-21 13:09 | Twyn (agent, local) | Exercised the local model with a disposable sandbox and mock commands, labeled process memory, routed polite GPU checks directly, limited introductions to greetings and supplied verified removal evidence.
+2026-12-21 13:09 | Twyn (tests, local) | Preserved Windows drive letters and quoted paths with spaces when matching verified saves; added a wrong-drive regression.
+2026-12-21 13:11 | Twyn (agent, local) | Kept verified removals and confirmed readings in scope when asking the model to correct a rejected summary.
+2026-12-21 13:11 | Twyn (models, local) | Integrated contributor PRs #1 and #3 for split model sizing and draft helper filtering and cleanup, including the desktop removal path.
+2026-12-21 13:11 | Twyn (web, local) | Integrated contributor PR #2 for byte-stable Unicode HTML stripping and its regression test.

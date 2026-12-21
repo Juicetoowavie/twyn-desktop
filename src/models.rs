@@ -7,7 +7,7 @@ use crate::{
 use anyhow::Result;
 use reqwest::Client;
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct CatalogModel {
@@ -135,36 +135,80 @@ pub struct Installed {
     pub bytes: u64,
 }
 
+/// A model's helper files on disk, wherever they are downloaded to (here: its draft helper).
+fn helper_paths(m: &CatalogModel) -> Vec<PathBuf> {
+    m.draft
+        .iter()
+        .map(|d| dir().join(file_name(&d.url)))
+        .collect()
+}
+
+/// Delete helper files that no installed model needs anymore, after a model is removed. A
+/// helper two models share stays while either is installed.
+pub fn prune_helpers() {
+    let cat = catalog();
+    let installed: Vec<String> = installed().into_iter().map(|m| m.name).collect();
+    let needed: Vec<PathBuf> = cat
+        .iter()
+        .filter(|m| installed.contains(&m.id))
+        .flat_map(helper_paths)
+        .collect();
+    for path in cat.iter().flat_map(helper_paths) {
+        if !needed.contains(&path) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Every file of the model that `path` opens: all parts of a split model ("name-00001-of-00003.gguf"
+/// and the rest), or just `path` itself.
+pub fn files_of(path: &Path) -> Vec<PathBuf> {
+    let file = path
+        .file_name()
+        .map(|f| f.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    match part_of(&file) {
+        Some((1, n)) => (1..=n)
+            .map(|i| path.with_file_name(file.replace("-00001-of-", &format!("-{i:05}-of-"))))
+            .collect(),
+        _ => vec![path.to_path_buf()],
+    }
+}
+
+/// Bytes on disk of the model that `path` opens, counting every part of a split model. The
+/// first part of a split model can be almost empty, so its own size says nothing.
+pub fn size_on_disk(path: &Path) -> u64 {
+    files_of(path)
+        .iter()
+        .filter_map(|f| f.metadata().ok())
+        .map(|m| m.len())
+        .sum()
+}
+
 pub fn installed() -> Vec<Installed> {
     let cat = catalog();
+    // Helper files sit next to the models but aren't models of their own.
+    let helpers: Vec<PathBuf> = cat.iter().flat_map(helper_paths).collect();
     std::fs::read_dir(dir())
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| {
             let path = e.path();
-            if path.extension()? != "gguf" {
+            if path.extension()? != "gguf" || helpers.contains(&path) {
                 return None;
             }
             let file = path.file_name()?.to_string_lossy().to_string();
-            // A split model is one model, present only when every part is.
-            let files: Vec<PathBuf> = match part_of(&file) {
-                Some((1, n)) => (1..=n)
-                    .map(|i| {
-                        path.with_file_name(file.replace("-00001-of-", &format!("-{i:05}-of-")))
-                    })
-                    .collect(),
-                Some(_) => return None,
-                None => vec![path.clone()],
-            };
+            // A split model is one model, listed by its first part and present only when
+            // every part is.
+            if part_of(&file).is_some_and(|(i, _)| i != 1) {
+                return None;
+            }
+            let files = files_of(&path);
             if !files.iter().all(|f| f.is_file()) {
                 return None;
             }
-            let bytes = files
-                .iter()
-                .filter_map(|f| f.metadata().ok())
-                .map(|m| m.len())
-                .sum();
+            let bytes = size_on_disk(&path);
             let name = cat.iter().find(|m| m.file() == file).map_or_else(
                 || path.file_stem().unwrap().to_string_lossy().to_string(),
                 |m| m.id.clone(),
@@ -246,6 +290,56 @@ fn split_files() {
     let m = catalog().into_iter().find(|m| m.id == "qwen4-35b").unwrap();
     assert_eq!(m.parts().len(), 3);
     assert_eq!(m.parts().iter().map(|p| p.bytes).sum::<u64>(), m.bytes);
+}
+
+#[test]
+fn helpers_are_not_models() {
+    let home = std::env::temp_dir().join(format!("twyn-helpers-{}", std::process::id()));
+    crate::engine::TEST_HOME.with(|h| *h.borrow_mut() = Some(home.clone()));
+    std::fs::create_dir_all(dir()).unwrap();
+    let m = catalog()
+        .into_iter()
+        .find(|m| m.draft.is_some() && m.parts.is_empty())
+        .expect("a one-file model with a draft helper");
+    let model = dir().join(m.file());
+    let helper = helper_paths(&m).remove(0);
+    for f in [&model, &helper] {
+        std::fs::write(f, b"x").unwrap();
+    }
+    let names: Vec<String> = installed().into_iter().map(|i| i.name).collect();
+    assert_eq!(names, vec![m.id.clone()]);
+    // The helper stays while its model is installed, and goes with it.
+    prune_helpers();
+    assert!(helper.is_file());
+    std::fs::remove_file(&model).unwrap();
+    prune_helpers();
+    assert!(!helper.exists());
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn split_model_size_counts_every_part() {
+    let dir = std::env::temp_dir().join(format!("twyn-split-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Like the catalog's big models: a tiny first part holding the header, then the weights.
+    let sizes = [8_000_u64, 3_000_000, 2_000_000];
+    for (i, len) in sizes.iter().enumerate() {
+        let f =
+            std::fs::File::create(dir.join(format!("Big-Q4-{:05}-of-00003.gguf", i + 1))).unwrap();
+        f.set_len(*len).unwrap();
+    }
+    let first = dir.join("Big-Q4-00001-of-00003.gguf");
+    assert_eq!(files_of(&first).len(), 3);
+    assert_eq!(size_on_disk(&first), sizes.iter().sum::<u64>());
+    // A single-file model is just itself.
+    let single = dir.join("Small-Q4.gguf");
+    std::fs::File::create(&single)
+        .unwrap()
+        .set_len(1_234)
+        .unwrap();
+    assert_eq!(files_of(&single), vec![single.clone()]);
+    assert_eq!(size_on_disk(&single), 1_234);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Fetch a model's draft helper if it has one that isn't downloaded yet, so people who had
