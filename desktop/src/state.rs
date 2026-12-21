@@ -144,6 +144,8 @@ fn hold<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Serialize, Clone)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum RunEvent {
+    /// The optional greeting ended without a message. Release the composer.
+    NoGreeting,
     /// Waiting for the model to finish loading.
     Waiting,
     /// Only model text drives the character's speech motion.
@@ -729,6 +731,11 @@ impl Twyn {
         if reply.trim().is_empty() {
             // A greeting that didn't come: the chat simply starts with the user.
             if opener {
+                if let Err(e) = result {
+                    log_error(&e);
+                    hold(&self.debug).errors += 1;
+                }
+                emit(RunEvent::NoGreeting);
                 return Ok(());
             }
             return Err(result

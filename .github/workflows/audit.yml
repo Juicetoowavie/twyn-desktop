@@ -41,7 +41,7 @@ jobs:
       - if: runner.os == 'Linux' && runner.arch == 'X64'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xvfb
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xvfb openbox xdotool x11-utils
       - shell: bash
         run: |
           cargo fmt --all --check
@@ -51,6 +51,9 @@ jobs:
           if [[ "$RUNNER_OS-$RUNNER_ARCH" == Linux-ARM64 ]]; then scope=(-p twyn); fi
           cargo test --locked "${scope[@]}"
           cargo clippy --locked "${scope[@]}" --all-targets -- -D warnings
+      - name: Click back into ready chat, type during streaming and start a new chat
+        if: matrix.platform == 'linux-x86_64'
+        run: python scripts/test_ready_chat.py
       - name: Build release terminal
         env:
           TWYN_RELEASE_BUILD: "1"

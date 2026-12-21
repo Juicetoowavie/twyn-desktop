@@ -10,6 +10,15 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import tempfile
+import time
+
+
+def check_fresh(db):
+    # In Lockdown the desktop goes straight to an editable empty chat.
+    assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    assert db.execute("SELECT title,draft,hud FROM chat").fetchall() == [("New chat", "", 0)]
+    assert db.execute("SELECT count(*) FROM turn").fetchone() == (0,)
+    assert db.execute("SELECT count(*) FROM tool_activity").fetchone() == (0,)
 
 def synthetic_reply(cli, env):
     model = "fixture-" + secrets.token_hex(8)
@@ -110,6 +119,11 @@ def run(args, home):
                 raise RuntimeError(f"Desktop exited early: {app.returncode}")
             except subprocess.TimeoutExpired:
                 app.terminate()
+                try:
+                    app.wait(timeout=8)
+                except subprocess.TimeoutExpired:
+                    app.kill()
+                    raise
     if not args.terminal_only:
         fresh = Path(home, "fresh")
         fresh.mkdir()
@@ -117,8 +131,7 @@ def run(args, home):
         assert cli("lockdown", "on") == "Lockdown: on"
         launch()
         with closing(sqlite3.connect((fresh / "chats.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
-            assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
-            assert not db.execute("SELECT id FROM chat").fetchall()
+            check_fresh(db)
         # Older profiles predate the HUD column. Keep the test offline during migration.
         profile = Path(home, "upgrade")
         profile.mkdir()
@@ -151,5 +164,16 @@ if __name__ == "__main__":
     parser.add_argument("--desktop", type=Path, default=Path("target/debug/twyn-desktop" + suffix))
     parser.add_argument("--terminal-only", action="store_true")
     parser.add_argument("--version")
-    with tempfile.TemporaryDirectory() as home:
-        run(parser.parse_args(), home)
+    profile = tempfile.TemporaryDirectory()
+    try:
+        run(parser.parse_args(), profile.name)
+    finally:
+        # WebView2 helpers may still be releasing the disposable profile.
+        for attempt in range(21):
+            try:
+                profile.cleanup()
+                break
+            except OSError:
+                if os.name != "nt" or attempt == 20:
+                    raise
+                time.sleep(.25)

@@ -60,3 +60,7 @@
 2026-12-21 14:22 | Twyn (tests, local) | Exercised early startup failure, explicit reconnect consent and composer recovery with isolated UI fixtures.
 2026-12-21 14:27 | Twyn (chat, local) | Kept startup errors inline, protected edits during chat loading, retained offline messages and put the composer above the glass hitbox.
 2026-12-21 14:27 | Twyn (tests, local) | Added nonblocking startup and delayed chat-switch checks; verified typing and draft saves in isolated WebKitGTK and Chromium fixtures.
+2026-12-21 14:36 | Twyn (desktop, local) | Restored native window and webview focus on direct composer clicks and added a visible focus border and caret.
+2026-12-21 14:36 | Twyn (chat, local) | Closed the pending greeting when it ends without text so Enter works for the first message.
+2026-12-21 14:36 | Twyn (tests, local) | Added an isolated native ready-chat keyboard test to Linux checks and exercised drafts, streaming, history, settings, errors and cancellation at three window sizes.
+2026-12-21 14:36 | Twyn (packages, local) | Verified one empty Lockdown chat, allowed for WebView2 teardown and handled the project MIT prompt when checking its own DMG.

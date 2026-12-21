@@ -102,8 +102,15 @@ def inspect(platform, files, tmp):
         _, dmg, archive = files
         mount = tmp / "volume"
         subprocess.run(["hdiutil", "verify", dmg], check=True)
+        # This job mounts only its own freshly built Twyn image. Tauri embeds
+        # the project's MIT license and hdiutil cancels on a closed stdin.
+        config = json.loads(Path("desktop/tauri.conf.json").read_text("utf-8"))
+        require(config["bundle"]["licenseFile"] == "../LICENSE"
+                and Path("LICENSE").read_text("utf-8").startswith("MIT License\n"),
+                "Review changed DMG license before mounting")
+        mount.mkdir()
         subprocess.run(["hdiutil", "attach", "-readonly", "-nobrowse",
-                        "-mountpoint", mount, dmg], check=True)
+                        "-mountpoint", mount, dmg], input=b"Y\n", check=True, timeout=90)
         try:
             app = mount / "Twyn.app"
             info = plistlib.loads((app / "Contents/Info.plist").read_bytes())

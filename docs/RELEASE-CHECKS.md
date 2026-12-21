@@ -32,6 +32,12 @@ first launch and SQLite integrity, then migrate an older synthetic chat twice
 and verify its draft, history, HUD default and Lockdown. These checks exercise
 startup and persistence; interactive UI and installer behavior remain manual.
 
+On Linux x86-64, `python3 scripts/test_ready_chat.py` also runs the desktop UI
+in a private Xvfb session with a simulated ready model. It verifies keyboard
+focus after switching windows, sending with Enter, multiline drafts during
+streaming and recovery from an empty greeting. It requires Openbox, xdotool,
+xmessage and the locked desktop build dependencies. No model server is used.
+
 Only a manual release run on a version tag uploads checked files and `evidence.json` with platform,
 SHA, version and SHA-256 digests. Keep the run URL, attempt number and all four
 manifests with the release record; CI artifacts expire after seven days.

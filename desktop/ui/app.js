@@ -835,10 +835,14 @@ listen("run", ({ payload }) => {
   const { chat, event } = payload;
   if (!state.running || payload.turn !== state.turn) return;
   if (!state.chat || chat !== state.chat.id) {
-    if (event.kind === "done" || event.kind === "failed") { state.running = false; state.live = null; setComposer(); refreshChats(); }
+    if (["done", "failed", "no_greeting"].includes(event.kind)) finishRun();
     return;
   }
   switch (event.kind) {
+    case "no_greeting":
+      dropLive();
+      finishRun();
+      break;
     case "waiting": state.live.waiting = true; resting(); updateLive(); break;
     case "reply":
       if (!state.live.firstText && event.text.trim()) state.live.firstText = performance.now();
@@ -965,9 +969,16 @@ function grow() {
 }
 
 $("#composer").onsubmit = (e) => { e.preventDefault(); state.running ? stop() : send(); };
-$("#composer").onclick = e => {
-  if (e.target === e.currentTarget) $("#message").focus();
-};
+$("#composer").addEventListener("pointerdown", e => {
+  if (!e.isTrusted || e.button !== 0 || !e.isPrimary || e.target.closest("button")) return;
+  const box = $("#message");
+  // A DOM focus ring can survive a native focus change. Reacquire the webview
+  // even when the textarea is already active. Let normal clicks position the caret.
+  box.focus({preventScroll:true});
+  invoke("focus_composer").catch(() => {
+    if (!document.hasFocus()) toast("Couldn't focus the chat window.");
+  });
+}, true);
 $("#message").addEventListener("input", () => {
   grow();
   clearTimeout(draftTimer);

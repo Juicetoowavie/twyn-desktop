@@ -3,6 +3,7 @@ from contextlib import chdir, closing
 import http.client
 import json
 import os
+import sqlite3
 from pathlib import Path
 import tempfile
 import unittest
@@ -15,6 +16,21 @@ import smoke
 
 
 class ReleaseGate(unittest.TestCase):
+    def test_offline_desktop_must_open_one_blank_chat(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.executescript("""
+                CREATE TABLE chat(title, draft, hud);
+                CREATE TABLE turn(q,a);
+                CREATE TABLE tool_activity(id);
+            """)
+            with self.assertRaises(AssertionError):
+                smoke.check_fresh(db)
+            db.execute("INSERT INTO chat VALUES ('New chat', '', 0)")
+            smoke.check_fresh(db)
+            db.execute("INSERT INTO tool_activity VALUES (1)")
+            with self.assertRaises(AssertionError):
+                smoke.check_fresh(db)
+
     def test_workflows(self):
         def workflow(name):
             text = Path(f".github/workflows/{name}.yml").read_text("utf-8")
