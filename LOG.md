@@ -20,3 +20,5 @@
 2026-12-21 11:52 | Twyn (agent, local) | Kept tool success separate from output text, removed copied history receipts and checked unsupported completion claims against current-turn tool outcomes.
 2026-12-21 11:55 | Twyn (development, local) | Added a loopback development dashboard with Git activity, optional GitHub checks, a local task board, real interface previews and update playback.
 2026-12-21 11:55 | Twyn (development, local) | Enabled the local Studio user service and initialized its separate checklist with review and verification tasks.
+2026-12-21 11:59 | Twyn (desktop, local) | Moved Worldpapers to Integrations with direct placement, disconnect and setup guidance, listed future apps, added Support Twyn and updated help and release notes.
+2026-12-21 12:01 | Twyn (development, local) | Recorded the Settings change and outstanding donation link in Studio after testing the six categories at four widths.

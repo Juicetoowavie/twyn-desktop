@@ -13,6 +13,7 @@ Newest release first. Twyn shows these notes in Settings → What's new.
 - Choose Safe, Auto or Unsafe in Settings → Access → Permissions on desktop or Settings → Permissions in the terminal. Auto can overwrite files. Unsafe also allows single-file deletion on Unix. Keep backups.
 - Twyn no longer asks for or stores your computer password. On Linux, supported administrator commands use the system authentication dialog after your approval. Other administrator commands must be reviewed separately in your own terminal.
 - A short update tour shows what changed. Tap to advance one feature at a time or replay it from Settings.
+- Settings → Integrations brings Worldpapers setup and disconnection together. Open Support Twyn at the bottom of Settings to star or share the project.
 
 Good to know:
 

@@ -1125,13 +1125,13 @@ async function renderSettings(category=settingsCategory) {
     settingRow("Your twyn's name", null, name, h("button", { onclick: saveName }, "Save")),
     settingRow("Model", s.model_label || "Choose an installed model", h("button", { onclick: () => openPage("models") }, "Change")),
     settingRow("Web research",depthText,depth),
-    settingRow("Worldpapers", locked ? "Paused in Lockdown" : "Place Twyn on your desktop to follow this chat or start a separate conversation.", h("button",{disabled:locked,onclick:startCompanion},"Set up")),
     ],
     Access: [
     settingRow("Lockdown", locked ? "Offline in both apps. Only installed Twyn models can run. Web search, Worldpapers, updates, file and terminal tools, and routines are paused." : "Keep both apps offline. Use installed Twyn models only.", lock),
     settingRow("Permissions", "Safe asks before commands and writes. Auto runs supported commands and saves files. Unsafe also allows single-file deletion on Unix. Private data, administrator actions, complex commands and Ask rules still require approval.", mode),
     settingRow("Abilities", "Choose which tools your twyn can use.", h("button",{onclick:()=>openDrawer("abilities")},"Manage")),
     ],
+    Integrations: [h("span",{role:"status"},"Checking integrations…")],
     "Sound & display": [
     settingRow("Background ambience", "A quiet spaceship hum behind everything.", toggle(sound.prefs.ambience, (on) => sound.setAmbience(on), "Background ambience")),
     settingRow("Touch sounds", "When you tap or grab your twyn.", toggle(sound.prefs.touch, (on) => sound.setTouch(on), "Touch sounds")),
@@ -1164,11 +1164,24 @@ async function renderSettings(category=settingsCategory) {
     for (const button of nav.children) button.setAttribute("aria-pressed",String(button.textContent===label));
     panel.setAttribute("aria-label",label);
     panel.replaceChildren(...groups[label]);
+    if (label === "Integrations") refreshIntegrations(panel, locked);
     page.scrollTop=0;
   }
   for (const label of Object.keys(groups))
     nav.append(h("button",{onclick:()=>select(label)},label));
-  page.replaceChildren(h("div",{class:"settings"},h("h2",{},"Settings"),nav,panel));
+  const repo = "https://github.com/realvitali/twyn-desktop";
+  const support = h("details", {class:"support-twyn"},
+    h("summary", {}, "Support Twyn"),
+    h("p", {}, locked ? "Share the project link. GitHub is paused in Lockdown."
+      : "Twyn is free and open source. Give it a star on GitHub or share it with a friend."),
+    h("button", {disabled:locked, onclick:()=>invoke("open_link",{url:repo}).catch(e=>toast(String(e)))}, "Star on GitHub"),
+    h("button", {onclick:async()=>{
+      try { await navigator.clipboard.writeText(repo); toast("Project link copied"); }
+      catch { $("input",support).hidden=false; $("input",support).select(); }
+    }}, "Copy link"),
+    h("input",{type:"text",readonly:true,hidden:true,value:repo,"aria-label":"Project link"}));
+  support.ontoggle = () => { if (support.open) support.scrollIntoView({block:"nearest"}); };
+  page.replaceChildren(h("div",{class:"settings"},h("h2",{},"Settings"),nav,panel,support));
   select(Object.hasOwn(groups,category)?category:"General");
 }
 

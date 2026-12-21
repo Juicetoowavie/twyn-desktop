@@ -76,6 +76,7 @@ The first run walks you through choosing and naming your twyn. It then downloads
 Type a message and press Enter.
 
 - **Desktop app:** Ctrl+N starts a new chat, Ctrl+B shows or hides the chat list, Ctrl+D opens the debug drawer. Settings → Sound & display includes a Test button beside Performance mode. Settings → Access controls permissions and Lockdown.
+- **Integrations:** In desktop Settings → Integrations, place Twyn on a scanned Worldpapers desktop on Linux with Cinnamon. Return there to disconnect it. The twyn.chat and DeCloud entries are previews only.
 - **Terminal app:** **F1** shows the keyboard shortcuts. In a chat, `/home`, `/settings`, `/me`, `/models` and `/new` jump around, and Esc goes back.
 
 `twyn --version` prints the version. On desktop, open Settings → Updates → What's new for release notes. In the terminal, use Settings → What's new.
@@ -134,6 +135,8 @@ The model catalog lives in `models.json`. `scripts/catalog.py` adds and checks e
 Set the new version in `Cargo.toml` (`[workspace.package]`), add its notes to the top of `CHANGELOG.md`, and push a tag like `v0.0.3-alpha`. The release workflow builds both apps for every system, signs them with the release key (kept as the `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` repository secrets) and leaves a draft release. Publishing the draft is what makes Twyn offer the update to everyone.
 
 ## Contributing
+
+Open **Support Twyn** at the bottom of desktop Settings to star or share the project.
 
 Issues and pull requests are welcome. Before sending a change, run:
 

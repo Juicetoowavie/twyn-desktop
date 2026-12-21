@@ -316,6 +316,11 @@ main { position: relative; min-width: 0; min-height: 0; }
 .settings-nav button:hover { color:var(--text); }
 .settings-nav button[aria-pressed=true] { color:var(--ice); background:#9fe0ff10; border-color:#9fe0ff30; }
 .settings-panel .what { overflow-wrap:anywhere; }
+.settings-panel .soon { color:var(--silver); font-size:var(--s); }
+.support-twyn { text-align:center; margin:22px auto 0; color:var(--silver); font-size:var(--s); }
+.support-twyn summary { width:fit-content; margin:auto; cursor:pointer; color:var(--ice); }
+.support-twyn button { margin:3px; }
+.support-twyn input { width:100%; margin-top:8px; text-align:center; }
 @container (max-width:480px) {
   .settings-nav button { padding:6px 8px; }
   .settings-panel .row-set { flex-wrap:wrap; gap:10px; }

@@ -1,24 +1,74 @@
 "use strict";
 
+// Each available app supplies a local status check and explicit user actions.
+// Entries without a check are previews only: no discovery or network requests.
+const integrations = [
+  { name: "Worldpapers", check: worldpapersStatus },
+  { name: "twyn.chat", description: "A social world for you and your twyn." },
+  { name: "DeCloud", description: "Connect Twyn to your self-hosted home server." },
+];
+
+async function worldpapersStatus() {
+  const info = await invoke("scene");
+  if (info.lockdown) return { description: "Paused in Lockdown." };
+  const actions = [];
+  let description;
+  if (info.runtime && info.world) {
+    description = info.enabled
+      ? "Connected. Drag your twyn to move it. Tap to chat or switch between this chat and the HUD conversation."
+      : "Put your twyn on the active worldpaper. The desktop chat can show recent messages to anyone looking at your screen.";
+    actions.push([info.enabled ? "Show desktop" : info.link ? "Connect and place" : "Place Twyn",
+      () => invoke("set_world", { enable: true })]);
+  } else if (!info.installed) {
+    description = "Place Twyn on an interactive wallpaper. Requires Worldpapers on Linux with Cinnamon. No public installer yet.";
+  } else {
+    description = info.runtime ? "Apply a scanned world, then return here to place Twyn."
+      : "Install the Twyn desklet in Worldpapers for Cinnamon first.";
+    actions.push(["Open Worldpapers", () => invoke("open_worldpapers")]);
+  }
+  if (info.enabled) actions.push(["Disconnect", () => invoke("set_world", { enable: false })]);
+  return { description, actions };
+}
+
+let checkId = 0;
+async function refreshIntegrations(panel, locked) {
+  const id = ++checkId;
+  const rows = await Promise.all(integrations.map(async app => {
+    if (!app.check) return settingRow(app.name, app.description, h("span", {class:"soon"}, "Coming soon"));
+    if (locked) return settingRow(app.name, "Paused in Lockdown.");
+    let info;
+    try { info = await app.check(); }
+    catch {
+      return settingRow(app.name, "Couldn’t check this app.", h("button", {
+        onclick: () => refreshIntegrations(panel, locked)
+      }, "Retry"));
+    }
+    const controls = (info.actions || []).map(([label, run]) => h("button", {
+      onclick: async () => {
+        if (id !== checkId) return;
+        controls.forEach(b => b.disabled = true);
+        try { await run(); }
+        catch (e) { toast(String(e)); }
+        finally { if (id === checkId) refreshIntegrations(panel, locked); }
+      },
+    }, label));
+    return settingRow(app.name, info.description, ...controls);
+  }));
+  if (id === checkId && panel.isConnected && panel.getAttribute("aria-label") === "Integrations")
+    panel.replaceChildren(...rows);
+}
+
+window.addEventListener("focus", () => {
+  const panel = $('.settings-panel[aria-label="Integrations"]');
+  if (panel && state.page === "settings") refreshIntegrations(panel, state.boot.lockdown);
+});
+
 async function startCompanion() {
-  const info=await invoke("scene");
-  if(info.lockdown)return toast("Worldpapers is paused in Lockdown.");
-  const ready=info.runtime && info.world;
-  const options=[];
-  if(ready)options.push([info.enabled?"Minimize Twyn":info.link?"Connect and place":"Place in this world","place"]);
-  if(info.enabled)options.push(["Remove from Worldpapers","remove"]);
-  if(info.installed&&!ready)options.push(["Open Worldpapers","open"]);
-  const message=ready
-    ? (info.link?"This enables the Twyn desklet from your Worldpapers installation. ":"")+"Drag your twyn to move it. Tap to talk. Open the HUD chat in Recent to continue on desktop. Delete that chat to start a fresh HUD conversation."
-    : !info.installed?"This feature needs Worldpapers on Cinnamon. A public installer isn’t available yet."
-    : !info.runtime?"Install the Worldpapers Twyn desklet for Cinnamon first."
-    : "Apply a scanned world in Worldpapers, then come back here.";
-  const choice=await choices("Twyn in Worldpapers",message,options);
-  if(!choice)return;
-  try{
-    if(choice==="open")await invoke("open_worldpapers");
-    else await invoke("set_world",{enable:choice==="place"});
-  }catch(e){toast(String(e));}
+  try {
+    const {description, actions = []} = await worldpapersStatus();
+    const run = await choices("Twyn in Worldpapers", description, actions);
+    if (run) await run();
+  } catch (e) { toast(String(e)); }
 }
 
 invoke("scene").then(info=>{
