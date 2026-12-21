@@ -1,6 +1,7 @@
 //! Twyn's core, shared by the terminal app and the desktop app: what this computer can run,
 //! the model catalog, the engine, conversations and their memory, tools, and updates.
 pub mod abilities;
+pub mod activity;
 pub mod changelog;
 pub mod checks;
 pub mod download;

@@ -28,3 +28,6 @@
 2026-12-21 12:36 | Twyn (agent, local) | Added individually reviewed Linux diagnostics, validated structured tool batches, separated dispatch outcomes from output and blocked execution of requests quoted in prose.
 2026-12-21 12:36 | Twyn (desktop, local) | Distinguished starting automatic commands from completed actions while preserving older chat labels.
 2026-12-21 12:37 | Twyn (agent, local) | Added synthetic streamed model regressions for quoted commands, invalid and truncated batches, and unmeasured folder sizes.
+2026-12-21 12:46 | Twyn (agent, local) | Added local SQLite tool receipts, guarded dispatch and completion, linked activity numbers to chat results and exposed recent metadata through twyn activity.
+2026-12-21 12:46 | Twyn (agent, local) | Replaced pooled measurement matching with current-turn tool reports for detected claims, checked later stream chunks and escaped forged activity markers.
+2026-12-21 12:49 | Twyn (tests, local) | Added isolated restart, receipt privacy, interrupted dispatch, denied administrator review, wrong-target and failed storage regressions.

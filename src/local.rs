@@ -1050,10 +1050,11 @@ fn deletion_claim(text: &str) -> bool {
 struct Evidence {
     succeeded: bool,
     command: bool,
-    removal: bool,
-    write: bool,
-    scheduled: bool,
-    readings: String,
+    // Only in memory for this turn. Never use one command's numbers to
+    // validate prose about another target, unit, or operation.
+    facts: Vec<String>,
+    verified_effect: bool,
+    measurement: bool,
 }
 
 // Don't allow a plausible-looking hardware report to stand in for a reading.
@@ -1086,10 +1087,20 @@ fn local_report(t: &str) -> bool {
         .any(|s| t.contains(s))
 }
 
-fn figures(s: &str) -> impl Iterator<Item = &str> {
-    s.split(|c: char| !c.is_ascii_digit() && c != '.')
-        .map(|n| n.trim_matches('.'))
-        .filter(|n| !n.is_empty())
+fn quoted_output(s: &str) -> String {
+    let safe = s
+        .lines()
+        .map(|line| {
+            let line = line.replace("```", "` ` `");
+            if is_trail(&line) {
+                format!("| {line}")
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("```\n{safe}\n```")
 }
 
 impl Evidence {
@@ -1101,15 +1112,15 @@ impl Evidence {
                 && !line.contains("://")
                 && line.split_whitespace().any(|w| {
                     let w = w.trim_matches(['*', '`', ',', '.']);
-                    w.starts_with(|c: char| c.is_ascii_digit())
-                        && ["kb", "mb", "gb", "tb", "gib", "mib", "g", "m", "k", "t"]
-                            .iter()
-                            .any(|unit| w.ends_with(unit))
+                    ["kb", "mb", "gb", "tb", "gib", "mib", "g", "m", "k", "t"]
+                        .iter()
+                        .any(|unit| {
+                            w.strip_suffix(unit).is_some_and(|n| {
+                                n.starts_with(|c: char| c.is_ascii_digit())
+                                    || (n.is_empty() && line.contains(|c: char| c.is_ascii_digit()))
+                            })
+                        })
                 })
-                && !self
-                    .readings
-                    .lines()
-                    .any(|row| row.contains('/') && line.contains(row.trim()))
         }) {
             return true;
         }
@@ -1125,35 +1136,62 @@ impl Evidence {
             "gtx ",
             "intel arc",
         ];
-        let unknown_model = models
-            .iter()
-            .any(|brand| lower.contains(brand) && !self.readings.contains(brand));
-        unknown_model || figures(&lower).any(|n| !figures(&self.readings).any(|actual| actual == n))
+        models.iter().any(|brand| lower.contains(brand))
+            || lower.contains(|c: char| c.is_ascii_digit())
     }
 
-    fn success(&mut self, name: &str, args: &Value) {
+    fn success(&mut self, name: &str, args: &Value, output: &str) {
         self.succeeded = true;
-        self.scheduled |= name == "schedule";
-        self.write |= name == "write_file";
-        if name == "run_command" {
-            self.command = true;
-            // A compound command's exit code belongs to its last operation.
-            // Don't treat a mention of rm in arguments or echoed output as a deletion.
-            let cmd = tools::arg(args, "command");
-            let program = cmd
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
-                .rsplit('/')
-                .next()
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            self.removal |= tools::removal_target(cmd).is_some();
-            self.write |= matches!(
-                program.as_str(),
-                "touch" | "cp" | "mv" | "mkdir" | "new-item" | "set-content"
-            );
+        let fact = match name {
+            "write_file" => {
+                self.verified_effect = true;
+                format!("Verified file contents:\n{}", quoted_output(output))
+            }
+            "schedule" => {
+                self.verified_effect = true;
+                "Routine saved.".into()
+            }
+            "remember" => "Saved a fact to your profile.".into(),
+            "run_command" => {
+                self.command = true;
+                let cmd = tools::arg(args, "command");
+                if let Some(path) = tools::removal_target(cmd) {
+                    self.verified_effect = true;
+                    format!("Verified removal: `{path}`.")
+                } else {
+                    let program = cmd.split_whitespace().next().unwrap_or("");
+                    if matches!(
+                        program,
+                        "df" | "du"
+                            | "free"
+                            | "uptime"
+                            | "nvidia-smi"
+                            | "lspci"
+                            | "lsblk"
+                            | "vm_stat"
+                            | "Get-Volume"
+                            | "Get-PSDrive"
+                            | "Get-ComputerInfo"
+                    ) && !cmd.contains(['|', ';', '&', '\n', '`', '$', '<', '>'])
+                        && output != "(done, no output)"
+                    {
+                        self.measurement = true;
+                        format!("Output of `{cmd}`:\n{}", quoted_output(output))
+                    } else {
+                        "Command exited successfully. I haven’t verified its effects.".into()
+                    }
+                }
+            }
+            _ => return,
+        };
+        self.facts.push(fact);
+    }
+
+    fn report(&self) -> String {
+        if self.facts.is_empty() {
+            return UNCONFIRMED.into();
         }
+        self.facts.join("\n\n")
     }
 
     fn unsupported(&self, text: &str) -> bool {
@@ -1161,31 +1199,42 @@ impl Evidence {
         receipt(text)
             || text.lines().any(is_trail)
             || self.unsupported_reading(text)
-            || (!self.command
-                && [
-                    "i ran ",
-                    "i've run ",
-                    "i executed ",
-                    "i just ran ",
-                    "command ran successfully",
-                ]
-                .iter()
-                .any(|s| t.contains(s)))
-            || (!self.succeeded && claims_action(text))
-            || (!self.removal && deletion_claim(text))
-            || (!self.write
-                && [
-                    "i saved the file",
-                    "i wrote the file",
-                    "file has been saved",
-                    "i've created the file",
-                ]
-                .iter()
-                .any(|s| t.contains(s)))
-            || (!self.scheduled
-                && ["i scheduled", "i've scheduled", "i set up the reminder"]
+            || self.verified_effect
+            || (self.measurement
+                && (text.contains(|c: char| c.is_ascii_digit())
+                    || local_report(&t)
+                    || [
+                        "largest folder",
+                        "biggest folder",
+                        "taking up",
+                        "out of space",
+                        "nearly full",
+                        "disk is",
+                        "memory is",
+                    ]
                     .iter()
-                    .any(|s| t.contains(s)))
+                    .any(|s| t.contains(s))))
+            || ((!self.succeeded || self.command)
+                && [
+                    "i checked",
+                    "i've checked",
+                    "i just checked",
+                    "here's the result",
+                    "here is the result",
+                ]
+                .iter()
+                .any(|p| t.contains(p)))
+            || claims_action(text)
+            || [
+                "i executed ",
+                "i just ran ",
+                "command ran successfully",
+                "i scheduled",
+                "i've scheduled",
+                "i set up the reminder",
+            ]
+            .iter()
+            .any(|s| t.contains(s))
     }
 }
 
@@ -1225,17 +1274,12 @@ fn claims_action(text: &str) -> bool {
             "i've updated",
             "has been updated",
             "i've copied",
-            "copies",
             "i've moved",
             "i've removed",
             "has been removed",
             "successfully",
-            "here's the result",
-            "here is the result",
             "i ran",
             "i've run",
-            "i checked",
-            "i've checked",
         ]
         .iter()
         .any(|p| t.contains(p))
@@ -1312,7 +1356,13 @@ fn reveal(
 ) -> Result<()> {
     let open = match show {
         Show::Now => true,
-        Show::WhenSure => *shown > 0 || ((done || text.len() >= SURE_AFTER) && !doubtful(text)),
+        // Recheck later chunks too. A benign introduction cannot authorize a
+        // fabricated action trail further down the reply.
+        Show::WhenSure => {
+            let ready = done || text.len() >= SURE_AFTER;
+            let start = text.floor_char_boundary(shown.saturating_sub(256));
+            ready && !doubtful(&text[start..])
+        }
         Show::Never => false,
     };
     if open && text.len() > *shown {
@@ -1699,6 +1749,9 @@ async fn memory_tool_only_confirms_new_writes() {
         assert_eq!(ok == Outcome::Completed, expected.contains(&Phase::Done));
         let mut phases = vec![];
         while let Ok(event) = rx.try_recv() {
+            if matches!(event, Update::Log(_)) {
+                continue;
+            }
             let Update::Tool { phase, .. } = event else {
                 panic!("Unexpected memory update");
             };
@@ -1814,7 +1867,7 @@ pub async fn agent(
             } else {
                 "Current reading from this computer:"
             };
-            format!("{note}\n```\n{}\n```", out.replace("```", "` ` `"))
+            format!("{note}\n{}", quoted_output(&out))
         };
         tx.send(Update::Text(reply))?;
         return Ok(());
@@ -1875,7 +1928,7 @@ pub async fn agent(
         // So is a first answer to a question that had to be looked up: it should be a search.
         let show = if (!sources.is_empty() && !checked)
             || (step == 0 && must_look)
-            || evidence.command
+            || step > 0
             || ["disk", "storage", "/var", "taking up", "hogging"]
                 .iter()
                 .any(|s| lower.contains(s))
@@ -1925,7 +1978,12 @@ pub async fn agent(
         if calls.is_empty() {
             if evidence.unsupported_reading(&text) {
                 tx.send(Update::Clear)?;
-                tx.send(Update::Text("I couldn’t verify those figures from a current reading. Ask me to check your GPU, RAM or disk directly.".into()))?;
+                let reply = if evidence.command {
+                    evidence.report()
+                } else {
+                    "I couldn’t verify those figures from a current reading. Ask me to check your GPU, RAM or disk directly.".into()
+                };
+                tx.send(Update::Text(reply))?;
                 return Ok(());
             }
             if step == 0
@@ -2000,9 +2058,10 @@ pub async fn agent(
             }
             if fake {
                 tx.send(Update::Clear)?;
-                tx.send(Update::Text(UNCONFIRMED.into()))?;
+                tx.send(Update::Text(evidence.report()))?;
             } else if !on_screen {
                 // Held back while it was checked: it passed, so it's shown now.
+                tx.send(Update::Clear)?;
                 tx.send(Update::Text(prose(&text, 0)))?;
             }
             return Ok(());
@@ -2134,14 +2193,17 @@ pub async fn agent(
             if ok && name == "run_command" && tools::admin_request(tools::arg(args, "command")) {
                 tx.send(Update::Clear)?;
                 tx.send(Update::Text(format!(
-                    "Administrator command exited successfully. Output:\n```\n{}\n```",
-                    out.replace("```", "` ` `")
+                    "Administrator command exited successfully. Output:\n{}",
+                    quoted_output(&out)
                 )))?;
                 return Ok(());
             }
             if !ok && matches!(name, "run_command" | "write_file") {
                 tx.send(Update::Clear)?;
-                tx.send(Update::Text(format!("I stopped without retrying. {out}")))?;
+                tx.send(Update::Text(format!(
+                    "I stopped without retrying.\n{}",
+                    quoted_output(&out)
+                )))?;
                 return Ok(());
             }
             tx.send(Update::Log(format!(
@@ -2151,11 +2213,7 @@ pub async fn agent(
             )))?;
             // Only an action that really ran counts; failed or declined calls don't.
             if ok {
-                evidence.success(name, args);
-                if name == "run_command" {
-                    evidence.readings.push('\n');
-                    evidence.readings.push_str(&out.to_ascii_lowercase());
-                }
+                evidence.success(name, args, &out);
             }
             progressed |= ok;
             if ok && matches!(name, "web_search" | "fetch_url") {
@@ -2178,7 +2236,7 @@ pub async fn agent(
     fit_context(&mut messages, at.context);
     let (text, _, _) = stream(&http, &at, &messages, Show::Never, tx, json!([])).await?;
     if evidence.unsupported(&text) {
-        tx.send(Update::Text(UNCONFIRMED.into()))?;
+        tx.send(Update::Text(evidence.report()))?;
     } else if text.trim().is_empty() {
         tx.send(Update::Text(
             "I stopped here. Tell me to keep going and I'll pick up where I left off.".into(),
@@ -2441,6 +2499,10 @@ async fn run_call(
     if name == "remember" && !worth_remembering(asked, tools::arg(args, "fact")) {
         return Ok(("Nothing saved. Only save lasting facts stated in this message. Reply normally without retrying.".into(), Outcome::Skipped));
     }
+    let sudo = name == "run_command" && tools::admin_request(tools::arg(args, "command"));
+    let ticket = crate::activity::Ticket::request(name, sudo).await?;
+    let receipt_id = ticket.id;
+    tx.send(Update::Log(format!("Tool request #{receipt_id}: {name}")))?;
     // Events pair up by id: a start, then a done or failed, once the tool really runs.
     let id = NEXT_TOOL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (kind, target) = (tools::ToolKind::of(name), tools::target(name, args));
@@ -2455,28 +2517,40 @@ async fn run_call(
     if name == "schedule" {
         let proposal = match crate::routines::Proposal::from_request(asked, args) {
             Ok(p) => p,
-            Err(e) => return Ok((format!("Invalid routine: {e}"), Outcome::Skipped)),
+            Err(e) => {
+                ticket.finish("blocked").await?;
+                return Ok((format!("Invalid routine: {e}"), Outcome::Skipped));
+            }
         };
         let (send, recv) = oneshot::channel();
+        let ticket = ticket.dispatch().await?;
         tx.send(Update::Routine(proposal, send))?;
-        return if recv.await.unwrap_or(false) {
+        return if recv
+            .await
+            .context("Routine approval interrupted. Check routines before retrying.")?
+        {
+            ticket.finish("completed").await?;
             tool(Phase::Start)?;
             tool(Phase::Done)?;
-            tx.send(Update::Step(
-                "✓ Routine saved · Manage with F3 in the terminal app".into(),
-            ))?;
+            tx.send(Update::Step(format!("✓ Routine saved · #{receipt_id}")))?;
             Ok((
                 "Routine approved and saved in Twyn. Manage with F3 in the terminal app.".into(),
                 Outcome::Completed,
             ))
         } else {
-            tx.send(Update::Step("✗ Declined: Save routine".into()))?;
+            ticket.routine_declined().await?;
+            tx.send(Update::Step(format!(
+                "✗ Declined: Save routine · #{receipt_id}"
+            )))?;
             Ok((DECLINED.into(), Outcome::Declined))
         };
     }
     let label = tools::label(name, args);
-    let sudo = name == "run_command" && tools::admin_request(tools::arg(args, "command"));
     if sudo && let Err(reason) = tools::check_admin(tools::arg(args, "command")) {
+        ticket.finish("blocked").await?;
+        tx.send(Update::Step(format!(
+            "✗ Blocked administrator request · #{receipt_id}"
+        )))?;
         return Ok((format!("{ADMIN_STOP}{reason}"), Outcome::Blocked));
     }
     let ask = sudo || crate::abilities::mode(name) == crate::abilities::Mode::Ask;
@@ -2492,25 +2566,40 @@ async fn run_call(
             reply,
         })?;
         if !answer.await.unwrap_or(false) {
-            tx.send(Update::Step(format!("✗ Declined: {label}")))?;
+            ticket.finish("declined").await?;
+            tx.send(Update::Step(format!(
+                "✗ Declined: {} · #{receipt_id}",
+                trail_label(&label)
+            )))?;
             return Ok((DECLINED.into(), Outcome::Declined));
         }
     }
+    if !crate::abilities::enabled(name) || tx.is_closed() {
+        ticket.finish("blocked").await?;
+        return Ok((
+            "Permission or session ended before execution.".into(),
+            Outcome::Blocked,
+        ));
+    }
+    let ticket = ticket.dispatch().await?;
+    ensure!(!tx.is_closed(), "Session closed before execution");
     if name == "remember" {
-        if !crate::abilities::enabled(name) {
-            return Ok(("Memory is off. Nothing saved.".into(), Outcome::Blocked));
-        }
         return match crate::persona::remember(asked, tools::arg(args, "fact")) {
-            Ok(false) => Ok((
-                "No new fact to save. Do not retry.".into(),
-                Outcome::Skipped,
-            )),
+            Ok(false) => {
+                ticket.finish("skipped").await?;
+                Ok((
+                    "No new fact to save. Do not retry.".into(),
+                    Outcome::Skipped,
+                ))
+            }
             Ok(true) => {
+                ticket.finish("completed").await?;
                 tool(Phase::Start)?;
                 tool(Phase::Done)?;
                 Ok(("Saved to the user's profile.".into(), Outcome::Completed))
             }
             Err(e) => {
+                ticket.finish("failed").await?;
                 tool(Phase::Start)?;
                 tool(Phase::Failed)?;
                 Ok((
@@ -2529,7 +2618,7 @@ async fn run_call(
     } else {
         ""
     };
-    tx.send(Update::Step(format!("› {prefix}{label}")))?;
+    tx.send(Update::Step(format!("› {prefix}{}", trail_label(&label))))?;
     let live = tx.clone();
     let remember_urls = name == "web_search";
     let urls = seen.urls.clone();
@@ -2564,6 +2653,17 @@ async fn run_call(
         tools::outcome(http, name, args, &report).await
     };
     let ok = out.is_ok();
+    let verified = name == "write_file"
+        || (name == "run_command" && tools::removal_target(tools::arg(args, "command")).is_some());
+    ticket
+        .finish(if !ok {
+            "failed"
+        } else if verified {
+            "verified"
+        } else {
+            "completed"
+        })
+        .await?;
     let out = out.unwrap_or_else(|error| format!("Error: {error}"));
     let first_line: String = tools::summary(name, &out).chars().take(110).collect();
     tool(if ok { Phase::Done } else { Phase::Failed })?;
@@ -2571,7 +2671,7 @@ async fn run_call(
         *read_files = true;
     }
     tx.send(Update::Step(format!(
-        "{} {first_line}",
+        "{} {first_line} · #{receipt_id}",
         if ok { "✓" } else { "✗" }
     )))?;
     if sudo && !ok {
@@ -2585,6 +2685,12 @@ async fn run_call(
             Outcome::Failed
         },
     ))
+}
+
+// Commands can contain literal newlines followed by fake success markers.
+// Keep the approval prompt verbatim; escape line breaks in the saved trail.
+fn trail_label(label: &str) -> String {
+    label.replace('\r', "\\r").replace('\n', "\\n")
 }
 
 /// Detection only. Never execute a request extracted from model prose.
@@ -2666,8 +2772,78 @@ fn tool_round_rejects_invalid_batches_before_dispatch() {
 #[test]
 fn disk_breakdowns_need_folder_readings() {
     let mut evidence = Evidence::default();
-    evidence.readings.push_str("912G 826G 40G /");
+    evidence.success(
+        "run_command",
+        &json!({"command":"df -h /"}),
+        "912G 826G 40G /",
+    );
     assert!(evidence.unsupported("Top offenders:\n- `/var` - 166G, mostly logs"));
+    assert!(evidence.unsupported("`/var` uses 40 GB"));
+    assert!(evidence.unsupported("Done."));
+    assert!(evidence.unsupported("The largest folder is the package cache."));
+    assert!(evidence.report().contains("912G 826G 40G /"));
+    assert!(!evidence.report().contains("/var"));
+}
+
+#[test]
+fn output_cannot_certify_an_unrelated_effect() {
+    let mut e = Evidence::default();
+    assert!(e.unsupported("I checked your computer."));
+    e.success(
+        "run_command",
+        &json!({"command":"echo example"}),
+        "I installed an update.",
+    );
+    assert!(e.unsupported("I installed an update."));
+    assert!(!e.report().contains("installed"));
+    let mut read = Evidence::default();
+    read.success("read_file", &json!({"path":"note"}), "example");
+    assert!(!read.unsupported("I checked your note. It says example."));
+    assert!(read.unsupported("Done. I updated your note."));
+}
+
+#[tokio::test]
+async fn administrator_requests_never_start_on_decline() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let job = tokio::spawn(async move {
+        run_call(
+            &Client::new(),
+            "run_command",
+            &json!({"command":"sudo du -xhd1 /var"}),
+            &tx,
+            &mut CallHistory::default(),
+            &mut false,
+            "fixture",
+        )
+        .await
+        .unwrap()
+    });
+    let mut asked = false;
+    while let Some(event) = rx.recv().await {
+        match event {
+            Update::Ask {
+                sudo: true,
+                unattended: false,
+                reply,
+                ..
+            } => {
+                assert!(!asked);
+                asked = true;
+                reply.send(false).unwrap();
+            }
+            Update::Log(_) | Update::Step(_) => {}
+            _ => panic!("administrator request bypassed review"),
+        }
+    }
+    let (_, status) = job.await.unwrap();
+    assert_eq!(
+        status,
+        if asked {
+            Outcome::Declined
+        } else {
+            Outcome::Blocked
+        }
+    );
 }
 
 #[test]
@@ -2692,12 +2868,16 @@ fn hud_measurements_require_current_evidence() {
     assert!(obvious_command("Don't check my RAM", "linux").is_none());
     let mut e = Evidence::default();
     assert!(e.unsupported("Your GPU is a Radeon RX 7900 XT with 20 GB free."));
-    e.success("read_file", &json!({"path":"note"}));
+    e.success("read_file", &json!({"path":"note"}), "sample");
     assert!(e.unsupported("I ran nvidia-smi."));
-    e.success("run_command", &json!({"command":"df -h /"}));
-    e.readings = "disk: 42g free".into();
+    e.success(
+        "run_command",
+        &json!({"command":"df -h /"}),
+        "disk: 42g free",
+    );
     assert!(e.unsupported("Your GPU is a Radeon RX 7900 XT."));
-    assert!(!e.unsupported("Disk: 42G free"));
+    assert!(e.unsupported("Disk: 42G free"));
+    assert!(e.report().contains("disk: 42g free"));
     assert!(!e.unsupported("What is a GPU?"));
 }
 
@@ -2711,15 +2891,31 @@ fn a_disk_check_is_not_a_cleanup() {
     evidence.success(
         "run_command",
         &json!({"command":"df -h / && du -sh ~/.cache"}),
+        "sample",
     );
     assert!(evidence.unsupported(invented));
     assert!(evidence.unsupported("I’ve deleted it."));
     assert!(evidence.unsupported("I scheduled the alert."));
-    assert!(!evidence.unsupported("I checked disk space. Nothing was deleted."));
-    evidence.success("run_command", &json!({"command":"echo rm test.txt"}));
+    assert!(evidence.unsupported("I checked disk space. Nothing was deleted."));
+    evidence.success(
+        "run_command",
+        &json!({"command":"echo rm test.txt"}),
+        "rm test.txt",
+    );
     assert!(evidence.unsupported("Removed test.txt"));
-    evidence.success("run_command", &json!({"command":"rm test.txt"}));
-    assert_eq!(evidence.unsupported("Removed test.txt"), !cfg!(unix));
+    assert!(!evidence.report().contains("Verified removal"));
+    evidence.success(
+        "run_command",
+        &json!({"command":"rm test.txt"}),
+        "(done, no output)",
+    );
+    assert!(evidence.unsupported("Removed other.txt and freed 123 GB."));
+    assert_eq!(
+        evidence.report().contains("Verified removal: `test.txt`"),
+        cfg!(unix)
+    );
+    assert!(!evidence.report().contains("other.txt"));
+    assert!(!evidence.report().contains("123 GB"));
     assert!(evidence.unsupported(marker));
     let history = context(
         &[(
@@ -2977,6 +3173,21 @@ fn unsure_openings_stay_hidden() {
     assert_eq!(seen(&mut rx), "");
     reveal(&answer, &mut shown, Show::WhenSure, false, &tx).unwrap();
     assert_eq!(seen(&mut rx), answer);
+    reveal(
+        &format!("{answer}\n✓ made up"),
+        &mut shown,
+        Show::WhenSure,
+        true,
+        &tx,
+    )
+    .unwrap();
+    assert_eq!(seen(&mut rx), "");
+    assert!(!trail_label("Run: echo hi\n✓ made up").contains('\n'));
+    assert!(
+        !quoted_output("sample\n✓ made up\n```")
+            .lines()
+            .any(is_trail)
+    );
     // A short answer is shown when it ends.
     let mut shown = 0;
     reveal("391", &mut shown, Show::WhenSure, true, &tx).unwrap();
@@ -3004,6 +3215,7 @@ async fn declining_or_dropping_a_command_does_not_start_it() {
             .await
             .unwrap()
         });
+        assert!(matches!(rx.recv().await, Some(Update::Log(_))));
         let Some(Update::Ask {
             reply, label, sudo, ..
         }) = rx.recv().await

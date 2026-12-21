@@ -85,6 +85,7 @@ pub fn reopen() -> Result<Connection> {
 
 fn migrate(db: &Connection) -> Result<()> {
     routines::init(db)?;
+    crate::activity::init(db)?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY, title TEXT DEFAULT 'New chat', draft TEXT DEFAULT '', model TEXT DEFAULT '');
          CREATE TABLE IF NOT EXISTS turn(chat INTEGER, q TEXT, a TEXT);

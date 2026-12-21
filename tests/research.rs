@@ -66,14 +66,17 @@ async fn research_requests() {
                 }
             }
         });
+        let root = std::env::temp_dir().join(format!(
+            "twyn-research-{}-{}",
+            std::process::id(),
+            twyn::now()
+        ));
+        std::fs::create_dir(&root).unwrap();
         let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "research_requests"])
             .env("TWYN_SEARXNG", &url)
             .env("TWYN_TEST_RESEARCH_CHILD", "1")
-            .env(
-                "TWYN_HOME",
-                std::env::temp_dir().join(format!("twyn-research-{}", std::process::id())),
-            )
+            .env("TWYN_HOME", &root)
             .kill_on_drop(true)
             .spawn()
             .unwrap();
@@ -91,11 +94,17 @@ async fn research_requests() {
                 .unwrap(),
             6
         );
+        std::fs::remove_dir_all(root).unwrap();
         return;
     }
-    let db = rusqlite::Connection::open_in_memory().unwrap();
-    db.execute_batch("CREATE TABLE kv(k TEXT PRIMARY KEY,v TEXT);")
-        .unwrap();
+    assert!(
+        twyn::engine::data_dir()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("twyn-research-")
+    );
+    let db = twyn::store::open().unwrap();
     abilities::set(&db, "fetch_url", abilities::Mode::Ask).unwrap();
     for depth in [Depth::Quick, Depth::Standard, Depth::Deep] {
         twyn::research::save(&db, depth).unwrap();

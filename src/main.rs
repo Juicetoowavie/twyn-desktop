@@ -1762,6 +1762,16 @@ async fn main() -> Result<()> {
         report::explain("Twyn crashed. Sorry about that!", path, copied);
     });
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == "activity") {
+        let rows = twyn::activity::recent(&store::open()?)?;
+        if rows.is_empty() {
+            println!("No recorded tool requests.");
+        }
+        for row in rows {
+            println!("{row}");
+        }
+        return Ok(());
+    }
     if matches!(
         args.get(1).map(String::as_str),
         Some("--lockdown" | "lockdown")
@@ -1774,6 +1784,7 @@ async fn main() -> Result<()> {
             changelog::VERSION
         );
         println!("  twyn --lockdown on|off|status  set or check offline mode for both apps");
+        println!("  twyn activity                  recent local tool receipts");
         return Ok(());
     }
     // Before anything else: no install, data folder, scan or download just to print this.

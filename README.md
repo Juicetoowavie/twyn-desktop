@@ -83,6 +83,8 @@ Type a message and press Enter.
 
 `twyn ask "question"` runs without an interactive approval dialog. It declines approval prompts by default. `--yes` permits supported simple commands and ordinary file writes, including overwrites. Explicit Ask rules, deletions, private files, new routines and administrator actions still require interactive review. Use `twyn ask --help` for options.
 
+`twyn activity` shows the latest 30 tool receipts in the current profile. Match the number in a chat’s activity details to a receipt. **Completed** means the tool returned successfully. **Verified change** means Twyn also checked saved file contents or confirmed a supported single deletion. **Dispatched, outcome unknown** can mean a tool is still running or its result was lost. Check the state before retrying.
+
 ## Updates
 
 Twyn checks once a day for a new version. On desktop, open Settings → Updates. In the terminal, use Settings → Update. Twyn verifies the release signature before installing an update. The desktop app restarts itself; reopen the terminal app to use its new version. Turn off **Check automatically** to check only when you ask.
@@ -95,6 +97,8 @@ Twyn keeps your chats, your Me page and your models on your computer. Some thing
 - **Update checks** ask GitHub which version is newest, once a day unless you turn them off.
 - **Web searches** send your search words to Exa, or to DuckDuckGo and Wikipedia if Exa is unavailable. Pages Twyn opens are fetched from the internet.
 - **Models served by another app** (Ollama, LM Studio, TabbyAPI) receive your messages and Me page wherever that app runs.
+
+The local receipt table keeps roughly 1,000 recent tool records across chats, including timestamps, tool type, administrator flag and status. It contains no command arguments, file paths or output. These can still appear in the chat itself. Deleting a chat leaves the separate receipt metadata; factory reset clears it.
 
 Twyn reads files and lists folders without asking, except private places such as hidden folders and key files. After reading a file during a task, it asks before using the web tools. Check the exact command before approving it: the short description can miss details.
 
