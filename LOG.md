@@ -31,3 +31,6 @@
 2026-12-21 12:46 | Twyn (agent, local) | Added local SQLite tool receipts, guarded dispatch and completion, linked activity numbers to chat results and exposed recent metadata through twyn activity.
 2026-12-21 12:46 | Twyn (agent, local) | Replaced pooled measurement matching with current-turn tool reports for detected claims, checked later stream chunks and escaped forged activity markers.
 2026-12-21 12:49 | Twyn (tests, local) | Added isolated restart, receipt privacy, interrupted dispatch, denied administrator review, wrong-target and failed storage regressions.
+2026-12-21 13:02 | Twyn (permissions, local) | Allowed fixed probes and selected read-only diagnostics in Auto, explained remaining prompts, refreshed the mode badge and hardened shell startup and pipeline status.
+2026-12-21 13:02 | Twyn (agent, local) | Replaced canned command reports with model explanations, checked measurements by output row and limited failed local reads to one alternative under normal permissions.
+2026-12-21 13:02 | Twyn (tests, local) | Added isolated diagnostic, recovery, blocked mutation, partial failure and tool-free explanation replays; documented recovery and Auto behavior.

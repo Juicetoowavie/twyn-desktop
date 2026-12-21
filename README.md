@@ -102,7 +102,9 @@ The local receipt table keeps roughly 1,000 recent tool records across chats, in
 
 Twyn reads files and lists folders without asking, except private places such as hidden folders and key files. After reading a file during a task, it asks before using the web tools. Check the exact command before approving it: the short description can miss details.
 
-**Permissions** in Settings apply to the selected model. Safe asks before commands and writes. Auto allows ordinary writes and supported simple commands without approval, including overwriting files. Unsafe also permits a single plain `rm`, `unlink` or `rmdir` target on Unix without flags. These changes can be permanent. Administrator access, complex commands, private file requests and explicit Ask rules still require review. Switching models resets permissions to Safe.
+**Permissions** in Settings apply to the selected model. Safe asks before commands and writes. Auto allows ordinary writes, supported simple commands, built-in system checks and selected read-only Unix disk queries without approval, including overwriting files. Unsafe also permits a single plain `rm`, `unlink` or `rmdir` target on Unix without flags. These changes can be permanent. Administrator access, other complex commands, private file requests and explicit Ask rules still require review. Switching models resets permissions to Safe.
+
+After a failed file read or supported diagnostic, the model can try one different read-only check under the same permission rules. Declining a request, running an administrator command or encountering a failed write ends tool use for that turn. The model can still explain the outcome. Check for partial changes before trying again.
 
 **Administrator access:** Never type a computer password into Twyn. On Linux, review one command at a time. Twyn starts `/usr/bin/pkexec` directly. Your desktop's authentication agent handles any password prompt. Check the program and arguments before authenticating. Unattended `twyn ask --yes` requests cannot grant administrator access.
 

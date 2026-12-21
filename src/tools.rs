@@ -105,7 +105,7 @@ pub use permissions::{
     Explained, Risk, auto, auto_warning, explain, load_auto, permission_mode, save_auto,
     save_permission_mode,
 };
-pub(crate) use permissions::{automatic, removal_target};
+pub(crate) use permissions::{automatic, diagnostic, removal_target, unattended_command};
 
 /// Default approval policy, before applying any explicit auto-mode exceptions.
 pub fn needs_approval(name: &str, args: &Value, read_files: bool) -> bool {
@@ -449,6 +449,15 @@ fn command(cmd: &str) -> Command {
 #[cfg(not(windows))]
 fn command(cmd: &str) -> Command {
     let mut c = Command::new("bash");
+    if diagnostic(cmd) && cmd.contains('|') {
+        c.args(["-o", "pipefail"]);
+    }
+    c.env_remove("BASH_ENV").env_remove("ENV");
+    for (key, _) in std::env::vars_os() {
+        if key.as_encoded_bytes().starts_with(b"BASH_FUNC_") {
+            c.env_remove(key);
+        }
+    }
     c.arg("-c")
         .arg(format!("{{\n{cmd}\n}} 2>&1"))
         .env_remove("SUDO_ASKPASS")

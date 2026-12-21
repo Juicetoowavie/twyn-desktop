@@ -258,17 +258,102 @@ pub fn auto_warning(model: &str) -> &'static str {
     }
 }
 
-// Only simple, single invocations can skip the prompt. Shell expressions, privilege
-// changes, disk tools and recursive operations are deliberately outside this list.
+// Restrict automatic shell use to simple commands, fixed probes and a narrow
+// grammar for combining read-only diagnostics.
 pub(crate) fn automatic(name: &str, args: &Value) -> bool {
     match name {
         "write_file" => ordinary_path(arg(args, "path")),
         "run_command" => {
-            simple_command(arg(args, "command"))
+            let cmd = arg(args, "command");
+            simple_command(cmd)
+                || crate::local::built_in_check(cmd)
+                || diagnostic(cmd)
                 || (permission_mode() == "unsafe" && single_delete(arg(args, "command")))
         }
         _ => false,
     }
+}
+
+pub(crate) fn unattended_command(cmd: &str) -> bool {
+    simple_command(cmd)
+}
+
+pub(crate) fn diagnostic(cmd: &str) -> bool {
+    if !cfg!(unix) || cmd.len() > 512 || !cmd.bytes().all(|b| b.is_ascii_graphic() || b == b' ') {
+        return false;
+    }
+    if matches!(
+        cmd,
+        "nvidia-smi"
+            | "nvidia-smi -L"
+            | "lspci"
+            | "lscpu"
+            | "journalctl --disk-usage"
+            | "nvidia-smi --query-gpu=name,memory.total,memory.used,memory.free --format=csv"
+    ) {
+        return true;
+    }
+    // Every stage consumes stdin only. Never allow sort -o, file operands,
+    // arbitrary flags, substitutions or redirections.
+    if cmd.contains('|') {
+        let mut stages = cmd.split('|').map(str::trim);
+        let first = stages.next().unwrap_or_default();
+        if !disk_query(first) {
+            return false;
+        }
+        let next = stages.next().unwrap_or_default();
+        let next = if matches!(
+            next,
+            "sort -h" | "sort -hr" | "sort -rh" | "sort -nr" | "sort -rn"
+        ) {
+            let Some(after) = stages.next() else {
+                return true;
+            };
+            after
+        } else {
+            next
+        };
+        let words = next.split_ascii_whitespace().collect::<Vec<_>>();
+        let count = match words.as_slice() {
+            ["head"] | ["tail"] => "10",
+            ["head" | "tail", "-n", n] => n,
+            ["head" | "tail", n] => n.strip_prefix('-').unwrap_or(""),
+            _ => return false,
+        };
+        return stages.next().is_none()
+            && count.bytes().all(|c| c.is_ascii_digit())
+            && matches!(count.parse::<u16>(), Ok(1..=100));
+    }
+    if cmd.contains("&&") {
+        return cmd.split("&&").count() <= 8
+            && cmd.split("&&").map(str::trim).all(|part| {
+                let first = part.split_ascii_whitespace().next().unwrap_or_default();
+                part == "echo ---"
+                    || disk_query(part)
+                    || (matches!(
+                        first,
+                        "free" | "uname" | "uptime" | "lsblk" | "whoami" | "id" | "pwd"
+                    ) && simple_command(part))
+            });
+    }
+    disk_query(cmd)
+}
+
+fn disk_query(cmd: &str) -> bool {
+    let mut words = cmd.split_ascii_whitespace();
+    if !matches!(words.next(), Some("du" | "df")) {
+        return false;
+    }
+    words.all(|w| {
+        matches!(w, "--max-depth=1" | "--max-depth=2" | "--max-depth=3")
+            || (w
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"./_-".contains(&b))
+                && !w.starts_with("--")
+                && !w
+                    .split('/')
+                    .any(|part| part.starts_with('.') && part != "."))
+    })
 }
 
 // Never treat recursive removal, options, expansion or shell expressions as a single file.
@@ -364,6 +449,34 @@ mod tests {
             "Sends a request to example.org"
         );
         assert_eq!(describe("mystery").1, Risk::Unknown);
+    }
+    #[test]
+    fn diagnostic_boundaries() {
+        for cmd in [
+            "du -xhd1 /var | sort -hr | head -n 10",
+            "du -xh --max-depth=1 /var | sort -h",
+            "df -h / && free -h && uptime",
+            "nvidia-smi",
+            "journalctl --disk-usage",
+        ] {
+            assert_eq!(diagnostic(cmd), cfg!(unix), "{cmd}");
+        }
+        for cmd in [
+            "du / | sort -o target",
+            "df | head -n 1 file",
+            "du / | sort -hr | head -1 | sh",
+            "df -h / && rm file",
+            "df || free",
+            "df && sudo id",
+            "du / | head -1 > file",
+            "du / | head -1\nrm file",
+            "du / | head $(id)",
+            "nvidia-smi -pl 100",
+            "du /home/user/.ssh | sort -h",
+            "du / | sort -hr | tail -0",
+        ] {
+            assert!(!diagnostic(cmd), "{cmd}");
+        }
     }
     #[test]
     fn auto_boundaries() {

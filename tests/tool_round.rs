@@ -25,6 +25,10 @@ async fn run_fixture(
         model: "fixture".into(),
         context: 8192,
     };
+    let target = fixture.map(str::to_owned);
+    let recovery = question.starts_with("recovery fixture");
+    let mutation = question.ends_with("mutation");
+    let partial = question.ends_with("partial");
     let server = tokio::spawn(async move {
         let mut first = true;
         loop {
@@ -45,8 +49,37 @@ async fn run_fixture(
                     }
                 }
             }
+            let request = String::from_utf8_lossy(&data);
             let frame = if first {
                 json!({"choices":[choice]})
+            } else if recovery && !request.contains("Answer my original request naturally") {
+                assert!(!partial, "a failed change must go directly to explanation");
+                assert!(request.contains("fixture failure"));
+                assert!(!request.contains("\"name\":\"write_file\""));
+                let command = if mutation {
+                    "touch forbidden"
+                } else {
+                    "free -h"
+                };
+                json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"b","function":{"name":"run_command","arguments":json!({"command":command}).to_string()}}]}}]})
+            } else if request.contains("Answer my original request naturally") {
+                assert!(!request.contains("\"tools\":[{"));
+                let reply = if partial {
+                    assert!(request.contains("fixture partial failure"));
+                    "The write failed partway through. Check the file before trying again.".into()
+                } else if recovery {
+                    assert_eq!(request.contains("fixture alternative"), !mutation);
+                    if mutation {
+                        "The check failed. Would you like to check a different folder?".into()
+                    } else {
+                        "The first check failed. The alternate check showed 42G free.".into()
+                    }
+                } else if let Some(path) = &target {
+                    format!("I saved `{path}`.")
+                } else {
+                    "I don’t have a folder breakdown yet.".into()
+                };
+                json!({"choices":[{"delta":{"content":reply}}]})
             } else {
                 json!({"choices":[{"delta":{"content":"Done. I saved the file elsewhere.txt and freed 120 GB."}}]})
             };
@@ -77,8 +110,14 @@ async fn run_fixture(
     });
     let mut visible = String::new();
     let mut approved = false;
+    let mut starts = 0;
     while let Some(event) = rx.recv().await {
         match event {
+            Update::Tool {
+                phase: local::Phase::Start,
+                ..
+            } if recovery => starts += 1,
+            Update::Tool { .. } | Update::Step(_) if recovery => {}
             Update::Ask {
                 label,
                 reply,
@@ -91,6 +130,7 @@ async fn run_fixture(
                 reply.send(true).unwrap();
             }
             Update::Step(s) if approved => visible.push_str(&s),
+            Update::Step(s) if s.starts_with("! ") => visible.push_str(&s),
             Update::Tool { .. } if approved => {}
             Update::Ask { .. } | Update::Tool { .. } | Update::Step(_) => {
                 panic!("unexpected dispatch or approval")
@@ -102,7 +142,95 @@ async fn run_fixture(
     }
     server.abort();
     task.await.unwrap()?;
+    if recovery {
+        assert_eq!(starts, if mutation || partial { 1 } else { 2 });
+    }
     Ok(visible)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn auto_recovers_only_with_a_read_only_alternative() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = std::env::temp_dir();
+    if std::env::var_os("TWYN_RECOVERY_CHILD").is_none() {
+        let root = temp.join(format!(
+            "twyn-recovery-{}-{}",
+            std::process::id(),
+            twyn::now()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        // PATH contains only Bash and fixture executables. No real system probes.
+        std::os::unix::fs::symlink("/bin/bash", root.join("bash")).unwrap();
+        for (name, body) in [
+            ("df", "echo 'fixture failure'; exit 1"),
+            ("free", "echo 'fixture alternative 42G free'"),
+            (
+                "touch",
+                "echo partial >> \"$HOME/attempts\"; echo 'fixture partial failure'; exit 1",
+            ),
+        ] {
+            let file = root.join(name);
+            std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "auto_recovers_only_with_a_read_only_alternative"])
+            .env("TWYN_RECOVERY_CHILD", "1")
+            .env("PATH", &root)
+            .env("TWYN_HOME", &root)
+            .env("HOME", &root)
+            .output()
+            .unwrap();
+        assert!(!root.join("forbidden").exists());
+        assert_eq!(
+            std::fs::read_to_string(root.join("attempts")).unwrap(),
+            "partial\n"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(
+            result.status.success(),
+            "{} {}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return;
+    }
+    let root = twyn::engine::data_dir();
+    assert_eq!(root.parent(), Some(temp.as_path()));
+    assert_eq!(std::env::var_os("PATH").unwrap(), root.as_os_str());
+    assert!(
+        root.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("twyn-recovery-")
+    );
+    let db = twyn::store::open().unwrap();
+    twyn::tools::save_permission_mode(&db, "fixture", "auto").unwrap();
+    for question in [
+        "recovery fixture",
+        "recovery fixture mutation",
+        "recovery fixture partial",
+    ] {
+        let command = if question.ends_with("partial") {
+            "touch example"
+        } else {
+            "df -h /"
+        };
+        let choice = json!({"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"run_command","arguments":json!({"command":command}).to_string()}}]}});
+        let reply = run_fixture(question, choice, None).await.unwrap();
+        assert!(
+            reply.contains(if question.ends_with("partial") {
+                "Check the file"
+            } else if question.ends_with("mutation") {
+                "different folder"
+            } else {
+                "42G free"
+            }),
+            "{reply}"
+        );
+        assert!(!reply.contains("fixture failure") && !reply.contains("exit code"));
+    }
 }
 
 #[tokio::test]
@@ -162,9 +290,7 @@ async fn verified_file_receipt_survives_restart() {
         .await
         .unwrap();
     assert!(
-        reply.contains("#1")
-            && reply.contains("Verified file contents")
-            && reply.contains("fixture.txt"),
+        reply.contains("#1") && reply.contains("I saved `") && reply.contains("fixture.txt"),
         "{reply}"
     );
     assert!(!reply.contains("elsewhere") && !reply.contains("120 GB"));
@@ -182,7 +308,7 @@ async fn truncated_round_cannot_dispatch_complete_prefix() {
 #[tokio::test]
 async fn prose_is_never_a_command() {
     let reply=replay("Show a JSON example",json!({"content":r#"Example: {"name":"run_command","arguments":{"command":"echo sample"}}"#})).await;
-    assert!(reply.contains("didn't execute"));
+    assert!(reply.contains("Text-only tool request ignored"));
 }
 
 #[tokio::test]
@@ -191,7 +317,7 @@ async fn bad_second_call_blocks_the_first() {
         {"index":0,"id":"a","function":{"name":"run_command","arguments":"{\"command\":\"echo sample\"}"}},
         {"index":1,"id":"b","function":{"name":"write_file","arguments":"{"}}
     ]})).await;
-    assert!(reply.contains("before running this batch"));
+    assert!(reply.contains("Batch blocked"));
 }
 
 #[tokio::test]
@@ -202,5 +328,5 @@ async fn no_invented_folder_sizes_in_hud_stream() {
     )
     .await;
     assert!(!reply.contains("166G"));
-    assert!(reply.contains("couldn’t verify"));
+    assert!(reply.contains("folder breakdown yet"));
 }

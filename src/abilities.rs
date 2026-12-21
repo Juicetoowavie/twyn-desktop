@@ -38,16 +38,19 @@ pub fn mode(name: &str) -> Mode {
 /// `twyn ask --yes` only covers ordinary commands and writes. A saved
 /// request for individual review takes precedence over the command-line flag.
 pub(crate) fn unattended(name: &str, args: &serde_json::Value) -> bool {
-    matches!(name, "run_command" | "write_file")
-        && !matches!(RULES.read().unwrap().get(name), Some(Mode::Ask | Mode::Off))
-        && tools::automatic(name, args)
+    !matches!(RULES.read().unwrap().get(name), Some(Mode::Ask | Mode::Off))
+        && match name {
+            "run_command" => tools::unattended_command(tools::arg(args, "command")),
+            "write_file" => tools::automatic(name, args),
+            _ => false,
+        }
 }
 
 #[test]
 fn unattended_only_covers_simple_operations() {
     use serde_json::json;
     assert!(unattended("run_command", &json!({"command":"df -h /"})));
-    for command in ["sudo id", "rm example.txt", "df; ls"] {
+    for command in ["sudo id", "rm example.txt", "df; ls", "du / | sort -hr"] {
         assert!(!unattended("run_command", &json!({"command":command})));
     }
     assert!(!unattended("write_file", &json!({"path":".env"})));

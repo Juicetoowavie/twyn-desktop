@@ -136,7 +136,7 @@ async fn boot(app: AppHandle, t: State<'_, Arc<Twyn>>, lock: State<'_, Lock>) ->
 fn look_now(t: State<'_, Arc<Twyn>>) -> serde_json::Value {
     let model = t.model();
     let (shape, color) = look(&model);
-    serde_json::json!({"name": t.name(), "model": model, "model_label": label(&model), "shape": shape, "color": color, "auto_mode": !lockdown::enabled() && twyn::tools::auto()})
+    serde_json::json!({"name": t.name(), "model": model, "model_label": label(&model), "shape": shape, "color": color, "auto_mode": !lockdown::enabled() && twyn::tools::auto(), "permission_mode":twyn::tools::permission_mode()})
 }
 
 // ── First run ────────────────────────────────────────────────────────────────

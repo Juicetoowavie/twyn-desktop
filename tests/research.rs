@@ -44,7 +44,11 @@ async fn research_requests() {
                     json!({"results":[{"title":"Example","url":link,"content":"sample"}]})
                         .to_string()
                 } else {
-                    let delta = if request.contains("3 searches attempted") {
+                    let delta = if request.contains("Answer my original request naturally") {
+                        assert!(request.contains("Declined:"));
+                        assert!(!request.contains("\"tools\":[{"));
+                        json!({"content":"You declined to open the page, so I only have the search snippets."})
+                    } else if request.contains("3 searches attempted") {
                         assert!(request.contains("focused new queries"));
                         json!({"tool_calls":[{"index":0,"id":"gap","function":{"name":"web_search","arguments":"{\"query\":\"sample alternative evidence\"}"}}]})
                     } else if request.contains("\"role\":\"tool\"") {
@@ -58,10 +62,12 @@ async fn research_requests() {
                     )
                 };
                 stream.write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
-                if request.contains("\"role\":\"tool\"") {
+                if request.contains("Answer my original request naturally") {
+                    assert!(matches!(searches, 2 | 6));
+                } else if request.contains("\"role\":\"tool\"") {
                     assert!(matches!(searches, 1 | 5));
                 }
-                if searches == 6 {
+                if searches == 6 && request.contains("Answer my original request naturally") {
                     return searches;
                 }
             }
