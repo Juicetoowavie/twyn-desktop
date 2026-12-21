@@ -557,6 +557,15 @@ pub fn connect(t: std::sync::Arc<crate::Twyn>, app: tauri::AppHandle) {
             };
             if signal == "Mirror" {
                 if id == "ready" && active().is_some() {
+                    // The webview suspends pose updates when minimized.
+                    let light = if t.ready() {
+                        "ready"
+                    } else if t.setting_up() {
+                        "waking"
+                    } else {
+                        "asleep"
+                    };
+                    notify("Light", light);
                     let _ = app.emit("mirror_ready", ());
                 } else if id == "spin"
                     && question.len() < 256

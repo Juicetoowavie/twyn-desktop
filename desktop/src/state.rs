@@ -194,7 +194,7 @@ impl Twyn {
         Ok(())
     }
 
-    fn ready(&self) -> bool {
+    pub(crate) fn ready(&self) -> bool {
         let want = self.model();
         hold(&self.engine)
             .as_mut()

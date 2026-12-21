@@ -16,3 +16,4 @@
 2026-12-21 08:50 | Twyn (desktop, local) | Hid unknown chat dates, saved inserted skills with drafts and surfaced rejected chat deletions.
 2026-12-21 08:53 | Twyn (desktop, local) | Reused the existing database for background work, reserved writes before reading chat state and checked draft preservation across connections.
 2026-12-21 08:53 | Twyn (desktop, local) | Matched update film labels to Settings and added native migration, restart and Lockdown checks for desktop platforms.
+2026-12-21 11:44 | Twyn (desktop, local) | Shared model readiness with the Cinnamon companion on its existing mirror heartbeat so minimized windows retain the correct light.
