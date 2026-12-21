@@ -156,13 +156,13 @@ pub fn served_facts(m: &CatalogModel) -> Vec<(&'static str, String)> {
         return vec![];
     };
     vec![
-        ("Speed", format!("as fast as {} runs it here", found.app)),
+        ("Server", found.url),
         (
             "Download",
             if found.local {
                 "none, it's already on this computer"
             } else {
-                "none, it runs on another computer"
+                "none, it uses a network address"
             }
             .into(),
         ),

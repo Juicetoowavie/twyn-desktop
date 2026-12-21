@@ -39,7 +39,7 @@ async function changeSkill(action,value) {
 }
 
 async function renderAbilities() {
-  const {rules,skills,blocked=[]}=await invoke("abilities");
+  const {rules,skills,blocked=[],auto}=await invoke("abilities");
   const grid=h("div",{class:"powers"});
   for (const [name,title,icon,tool,hint] of essentials) {
     const paused=blocked.includes(name);
@@ -79,7 +79,10 @@ async function renderAbilities() {
       h("button",{onclick:async()=>{if(await confirmDialog(`Remove ${s.name}?`,"The original file stays on your computer.","Remove"))changeSkill("remove",s.name);}},"Remove"));
   });
   $("#abilities").replaceChildren(h("b",{},"Essentials"),
-    h("p",{class:"note"},"Tap to switch on or off. Hover to preview."),grid,
+    h("p",{class:"note"},"Tap to switch off or restore Ask first. Hover to preview. The menus show what’s allowed now."),grid,
+    !blocked.length && h("p",{class:"note"},auto
+      ? "Automatic allows ordinary actions without approval. Ask first still applies where selected. New routines always need approval."
+      : "Safe mode requires approval for enabled Terminal and File editing actions. New routines always need approval."),
     h("p",{class:"note"},blocked.length?"Lockdown pauses these tools and all routines. Your saved permissions are unchanged.":"Sensitive actions still ask. Memory controls new facts. Existing memories and schedules stay active."),
     !blocked.length && h("p",{class:"note"},"Terminal commands can also access files and the internet. Turn off Terminal to restrict those paths."),
     h("h3",{},"My skills"),h("p",{class:"note"},"Import a text-only SKILL.md. Review it, turn it on and choose Use. It gets only your request, without other tools."),custom,file,

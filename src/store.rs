@@ -35,6 +35,7 @@ pub const TWYN_FILES: &[&str] = &[
     "downloads",
     "twyns",
     "ME.md",
+    "ME.md.tmp",
     "twyn.log",
     "engine.log",
     "askpass",
@@ -116,7 +117,10 @@ fn migrate(db: &Connection) -> Result<()> {
     // Older profiles use INTEGER PRIMARY KEY without AUTOINCREMENT. Keep a
     // high-water mark even when another client prunes the newest chat.
     db.execute_batch(
-        "CREATE TRIGGER IF NOT EXISTS retire_chat_id AFTER DELETE ON chat BEGIN
+        "CREATE TRIGGER IF NOT EXISTS unlink_tool_activity AFTER DELETE ON chat BEGIN
+           UPDATE tool_activity SET chat_id=NULL WHERE chat_id=OLD.id;
+         END;
+         CREATE TRIGGER IF NOT EXISTS retire_chat_id AFTER DELETE ON chat BEGIN
            INSERT INTO kv(k,v) VALUES('retired_chat_id', OLD.id)
            ON CONFLICT(k) DO UPDATE SET v=max(CAST(v AS INTEGER), OLD.id);
          END;",
@@ -188,6 +192,101 @@ pub fn turns(db: &Connection, chat: i64) -> Result<Vec<(String, String)>> {
         .prepare("SELECT q, a FROM turn WHERE chat=? ORDER BY rowid")?
         .query_map([chat], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?)
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct ChatMatch {
+    pub id: i64,
+    pub title: String,
+    pub turn: i64,
+    pub reply: bool,
+    pub snippet: String,
+}
+
+// Mirror desktop splitHistory: keep fenced examples, omit action logs and command continuations.
+fn searchable_reply(text: &str) -> String {
+    let (mut fence, mut command) = (false, false);
+    text.split('\n')
+        .filter(|line| {
+            let trail = !fence && !line.starts_with(char::is_whitespace) && local::is_trail(line);
+            if command && !trail {
+                return false;
+            }
+            command = trail
+                && (line.starts_with("› Run:")
+                    || (line.starts_with("› ")
+                        && line.contains("without asking (")
+                        && line.contains(" mode): Run:")));
+            if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
+                fence = !fence;
+            }
+            !trail
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Search only saved conversation text. Read newest first in one SQLite snapshot, using
+/// the same rowid order as turns() for navigation. Never persist queries or snippets.
+pub fn search_chats(db: &Connection, query: &str, scope: Option<i64>) -> Result<Vec<ChatMatch>> {
+    anyhow::ensure!(
+        query.chars().take(129).count() <= 128,
+        "Search is too long."
+    );
+    let needle = query.trim().to_lowercase();
+    let mut hits = Vec::new();
+    if needle.is_empty() {
+        return Ok(hits);
+    }
+    let mut chats = db.prepare(
+        "SELECT id,title FROM chat WHERE ?1 IS NULL OR id=?1 ORDER BY updated DESC,id DESC",
+    )?;
+    let mut turns = db.prepare("SELECT q,a FROM turn WHERE chat=? ORDER BY rowid DESC")?;
+    let mut count = db.prepare("SELECT count(*) FROM turn WHERE chat=?")?;
+    let mut rows = chats.query([scope])?;
+    while let Some(chat) = rows.next()? {
+        let id: i64 = chat.get(0)?;
+        let mut turn: i64 = count.query_row([id], |r| r.get(0))?;
+        let mut messages = turns.query([id])?;
+        while let Some(row) = messages.next()? {
+            turn -= 1;
+            for reply in [true, false] {
+                let words;
+                let text = if reply {
+                    words = searchable_reply(row.get_ref(1)?.as_str()?);
+                    words.as_str()
+                } else {
+                    row.get_ref(0)?.as_str()?
+                };
+                let folded = text.to_lowercase();
+                let Some(pos) = folded.find(&needle) else {
+                    continue;
+                };
+                // Lowercasing can expand characters, so map back before slicing the original.
+                let start = text
+                    .char_indices()
+                    .flat_map(|(i, c)| c.to_lowercase().map(move |_| i))
+                    .nth(folded[..pos].chars().count())
+                    .unwrap_or(0);
+                let from = text[..start]
+                    .char_indices()
+                    .rev()
+                    .nth(23)
+                    .map_or(0, |(i, _)| i);
+                hits.push(ChatMatch {
+                    id,
+                    title: chat.get::<_, String>(1)?.chars().take(96).collect(),
+                    turn,
+                    reply,
+                    snippet: text[from..].chars().take(160).collect(),
+                });
+                if hits.len() == 40 {
+                    return Ok(hits);
+                }
+            }
+        }
+    }
+    Ok(hits)
 }
 
 pub fn new_chat(db: &Connection) -> Result<Chat> {
@@ -413,6 +512,7 @@ pub fn learn(said: &str, at: local::Endpoint) {
 }
 
 pub fn learn_with_notice(said: &str, at: local::Endpoint, saved: impl FnOnce() + Send + 'static) {
+    let profile_revision = persona::revision();
     if !local::personal(said)
         || crate::abilities::mode("remember") != crate::abilities::Mode::Automatic
     {
@@ -428,7 +528,7 @@ pub fn learn_with_notice(said: &str, at: local::Endpoint, saved: impl FnOnce() +
                     if crate::abilities::mode("remember") != crate::abilities::Mode::Automatic {
                         break;
                     }
-                    match persona::remember(&said, &fact) {
+                    match persona::remember_at(&said, &fact, profile_revision) {
                         Ok(written) => changed |= written,
                         Err(e) => log_error(&anyhow::Error::from(e).context("saving memory")),
                     }
@@ -446,6 +546,8 @@ pub fn learn_with_notice(said: &str, at: local::Endpoint, saved: impl FnOnce() +
 /// stopped. Only Twyn's own files go: its data folder can be moved (TWYN_HOME), so anything
 /// else in it is someone else's.
 pub fn erase_all() -> Result<()> {
+    let _profile = persona::begin_reset();
+    crate::servers::forget();
     let root = engine::data_dir();
     for name in TWYN_FILES {
         let path = root.join(name);
@@ -473,6 +575,64 @@ pub fn erase_all() -> Result<()> {
             gone.with_context(|| format!("Couldn't erase {}", path.display()))?;
         }
     }
+    Ok(())
+}
+
+#[test]
+fn search_chats_is_local_literal_and_scoped() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    migrate(&db)?;
+    let mut c = new_chat(&db)?;
+    add_turn(&mut db, &mut c, "", "Greetings")?;
+    add_turn(
+        &mut db,
+        &mut c,
+        "Ä_%'",
+        "› Run: secret\nsecret\n✓ secret\nOK",
+    )?;
+    set_draft(&db, c.id, "secret")?;
+    db.execute("UPDATE chat SET summary='secret'", [])?;
+    let mut other = new_chat(&db)?;
+    add_turn(&mut db, &mut other, "ÄXYZ'", "Ä_%'")?;
+    assert!(search_chats(&db, "secret", None)?.is_empty());
+    assert!(search_chats(&db, " ", None)?.is_empty());
+    assert!(search_chats(&db, &"a".repeat(129), None).is_err());
+    let hits = search_chats(&db, "ä_%'", None)?;
+    assert_eq!(hits.len(), 2);
+    assert_eq!(
+        (hits[0].id, hits[0].turn, hits[0].reply),
+        (other.id, 0, true)
+    );
+    assert_eq!((hits[1].id, hits[1].turn, hits[1].reply), (c.id, 1, false));
+    assert_eq!(search_chats(&db, "Ä", Some(c.id))?.len(), 1);
+    delete_chat(&db, c.id)?;
+    assert!(search_chats(&db, "Ä", Some(c.id))?.is_empty());
+    for _ in 0..22 {
+        add_turn(
+            &mut db,
+            &mut other,
+            "needle",
+            &format!("{}needle", "🌱".repeat(300)),
+        )?;
+    }
+    let hits = search_chats(&db, "needle", None)?;
+    assert_eq!(hits.len(), 40);
+    assert_eq!(hits[0].turn, 22);
+    assert!(hits[0].snippet.ends_with("needle") && hits[0].snippet.chars().count() <= 160);
+    Ok(())
+}
+
+#[test]
+fn deleting_chat_unlinks_receipts_without_changing_state() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    migrate(&db)?;
+    let c = new_chat(&db)?;
+    db.execute("INSERT INTO tool_activity(started,tool,admin,state,run_id,chat_id,surface) VALUES(1,'write_file',0,'dispatched',45,?,'desktop')",[c.id])?;
+    delete_chat(&db, c.id)?;
+    let rows = crate::activity::list(&db, true)?;
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].contains("chat "));
+    assert!(rows[0].contains("outcome unknown"));
     Ok(())
 }
 

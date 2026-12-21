@@ -1,5 +1,6 @@
 name: Platform checks
 on:
+  workflow_call:
   push:
     branches: ["audit/**"]
   pull_request:
@@ -10,13 +11,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-22.04-arm, windows-latest, macos-latest]
+        include:
+          - { os: ubuntu-22.04, platform: linux-x86_64, bundles: "appimage,deb" }
+          - { os: ubuntu-22.04-arm, platform: linux-aarch64 }
+          - { os: windows-latest, platform: windows-x86_64, bundles: nsis }
+          - { os: macos-latest, platform: macos-aarch64, bundles: "app,dmg" }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 100
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_INCREMENTAL: 0
       TWYN_NO_INSTALL: 1
+      TWYN_HOME: ${{ github.workspace }}/.test-profile
     steps:
       - uses: actions/checkout@v6
         with:
@@ -24,10 +30,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify native host and workspace version
+        run: python scripts/check_packages.py host ${{ matrix.platform }}
       - if: runner.os == 'Linux' && runner.arch == 'X64'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev xvfb
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf xvfb
       - shell: bash
         run: |
           cargo fmt --all --check
@@ -36,14 +50,32 @@ jobs:
           scope=(--workspace)
           if [[ "$RUNNER_OS-$RUNNER_ARCH" == Linux-ARM64 ]]; then scope=(-p twyn); fi
           cargo test --locked "${scope[@]}"
-          cargo build --locked "${scope[@]}"
           cargo clippy --locked "${scope[@]}" --all-targets -- -D warnings
-      - if: runner.os != 'Linux'
-        run: python scripts/smoke.py
-      - if: runner.os == 'Linux'
+      - name: Build release terminal
+        env:
+          TWYN_RELEASE_BUILD: "1"
+        run: cargo build --locked --release -p twyn
+      - name: Build desktop packages without updater keys
+        if: matrix.bundles
+        working-directory: desktop
+        shell: bash
+        env:
+          TWYN_RELEASE_BUILD: "1"
         run: |
-          if [ "$RUNNER_ARCH" = ARM64 ]; then
-            python3 scripts/smoke.py
-          else
-            xvfb-run -a python3 scripts/smoke.py
-          fi
+          npm ci
+          echo '{"bundle":{"createUpdaterArtifacts":false}}' > checks.json
+          npm run tauri -- build --config checks.json --bundles "${{ matrix.bundles }}" -- --locked
+      - name: Inspect packages and smoke native release payloads
+        shell: bash
+        run: |
+          prefix=()
+          if [[ "$RUNNER_OS-$RUNNER_ARCH" == Linux-X64 ]]; then prefix=(xvfb-run -a); fi
+          "${prefix[@]}" python scripts/check_packages.py stage ${{ matrix.platform }}
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: checked-${{ github.sha }}-${{ github.run_attempt }}-${{ matrix.platform }}
+          path: checked/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

@@ -3,6 +3,14 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use twyn::local::{self, Update};
 
+fn fixture_parent() -> std::path::PathBuf {
+    let dir = std::env::temp_dir();
+    // macOS TMPDIR often starts with /var, a symlink to /private/var.
+    #[cfg(unix)]
+    let dir = dir.canonicalize().unwrap();
+    dir
+}
+
 async fn replay(question: &str, delta: Value) -> String {
     replay_choice(question, json!({"delta":delta}))
         .await
@@ -152,7 +160,7 @@ async fn run_fixture(
 #[tokio::test]
 async fn auto_recovers_only_with_a_read_only_alternative() {
     use std::os::unix::fs::PermissionsExt;
-    let temp = std::env::temp_dir();
+    let temp = fixture_parent();
     if std::env::var_os("TWYN_RECOVERY_CHILD").is_none() {
         let root = temp.join(format!(
             "twyn-recovery-{}-{}",
@@ -164,7 +172,10 @@ async fn auto_recovers_only_with_a_read_only_alternative() {
         std::os::unix::fs::symlink("/bin/bash", root.join("bash")).unwrap();
         for (name, body) in [
             ("df", "echo 'fixture failure'; exit 1"),
-            ("free", "echo 'fixture alternative 42G free'"),
+            (
+                "free",
+                "echo 'fixture alternative'; echo 'Mem: 64G 22G 42G 0G 0G 42G'",
+            ),
             (
                 "touch",
                 "echo partial >> \"$HOME/attempts\"; echo 'fixture partial failure'; exit 1",
@@ -182,11 +193,8 @@ async fn auto_recovers_only_with_a_read_only_alternative() {
             .env("HOME", &root)
             .output()
             .unwrap();
-        assert!(!root.join("forbidden").exists());
-        assert_eq!(
-            std::fs::read_to_string(root.join("attempts")).unwrap(),
-            "partial\n"
-        );
+        let forbidden = root.join("forbidden").exists();
+        let attempts = std::fs::read_to_string(root.join("attempts"));
         std::fs::remove_dir_all(root).unwrap();
         assert!(
             result.status.success(),
@@ -194,6 +202,8 @@ async fn auto_recovers_only_with_a_read_only_alternative() {
             String::from_utf8_lossy(&result.stdout),
             String::from_utf8_lossy(&result.stderr)
         );
+        assert!(!forbidden);
+        assert_eq!(attempts.unwrap(), "partial\n");
         return;
     }
     let root = twyn::engine::data_dir();
@@ -238,7 +248,7 @@ async fn verified_file_receipt_survives_restart() {
     use std::process::Command;
     const CHILD: &str = "TWYN_TEST_RECEIPTS_CHILD";
     if std::env::var_os(CHILD).is_none() {
-        let root = std::env::temp_dir().join(format!(
+        let root = fixture_parent().join(format!(
             "twyn-test-receipts-{}-{}",
             std::process::id(),
             twyn::now()
@@ -275,7 +285,7 @@ async fn verified_file_receipt_survives_restart() {
         return;
     }
     let root = std::path::PathBuf::from(std::env::var_os("TWYN_HOME").unwrap());
-    assert_eq!(root.parent().unwrap(), std::env::temp_dir());
+    assert_eq!(root.parent().unwrap(), fixture_parent());
     assert!(
         root.file_name()
             .unwrap()
@@ -313,11 +323,11 @@ async fn prose_is_never_a_command() {
 
 #[tokio::test]
 async fn bad_second_call_blocks_the_first() {
-    let reply=replay("sample",json!({"tool_calls":[
+    let error=replay_choice("sample",json!({"delta":{"tool_calls":[
         {"index":0,"id":"a","function":{"name":"run_command","arguments":"{\"command\":\"echo sample\"}"}},
         {"index":1,"id":"b","function":{"name":"write_file","arguments":"{"}}
-    ]})).await;
-    assert!(reply.contains("Batch blocked"));
+    ]}})).await.unwrap_err();
+    assert!(error.to_string().contains("Incomplete tool request"));
 }
 
 #[tokio::test]

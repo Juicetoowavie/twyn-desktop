@@ -73,7 +73,7 @@ fn label(id: &str) -> String {
         .into_iter()
         .find(|m| m.id == id)
         .map(|m| format!("{} · {}", m.title, m.label))
-        .or_else(|| servers::get(id).map(|f| format!("{} · {}", f.api_model, f.app)))
+        .or_else(|| servers::get(id).map(|f| format!("{} · {} · {}", f.api_model, f.app, f.url)))
         .unwrap_or_else(|| id.to_string())
 }
 
@@ -193,8 +193,30 @@ fn intro(t: State<'_, Arc<Twyn>>) -> Intro {
 
 /// Choose a model and get it ready (downloading it if needed).
 #[tauri::command]
-fn use_model(app: AppHandle, t: State<'_, Arc<Twyn>>, id: String) -> Res<()> {
+fn use_model(
+    app: AppHandle,
+    t: State<'_, Arc<Twyn>>,
+    lock: State<'_, Lock>,
+    id: String,
+) -> Res<()> {
+    lock.require_active()?;
     t.use_model(&app, &id).map_err(text)
+}
+
+#[tauri::command]
+fn network_servers() -> serde_json::Value {
+    serde_json::json!({"urls": servers::pending(), "warning": servers::DISCLOSURE})
+}
+
+#[tauri::command]
+async fn approve_server(t: State<'_, Arc<Twyn>>, lock: State<'_, Lock>, url: String) -> Res<()> {
+    lock.require_active()?;
+    servers::approve(&url).map_err(text)?;
+    if servers::detect(&t.http).await.iter().any(|f| f.url == url) {
+        Ok(())
+    } else {
+        Err("Approved for this session, but no new models answered at that address.".into())
+    }
 }
 
 #[tauri::command]
@@ -209,7 +231,8 @@ fn retry_setup(app: AppHandle, t: State<'_, Arc<Twyn>>) {
 
 /// The twyn is named: save who it is and finish the first run.
 #[tauri::command]
-fn finish_intro(t: State<'_, Arc<Twyn>>, name: String) -> Res<()> {
+fn finish_intro(t: State<'_, Arc<Twyn>>, lock: State<'_, Lock>, name: String) -> Res<()> {
+    lock.require_active()?;
     let name = name.trim();
     if name.is_empty() {
         return Err("Give your twyn a name".into());
@@ -225,7 +248,8 @@ fn dismiss_tour(t: State<'_, Arc<Twyn>>) -> Res<()> {
 }
 
 #[tauri::command]
-fn rename(t: State<'_, Arc<Twyn>>, name: String) -> Res<()> {
+fn rename(t: State<'_, Arc<Twyn>>, lock: State<'_, Lock>, name: String) -> Res<()> {
+    lock.require_active()?;
     let name = name.trim();
     if name.is_empty() {
         return Err("Give your twyn a name".into());
@@ -274,13 +298,19 @@ fn model_list(t: State<'_, Arc<Twyn>>) -> Vec<ModelRow> {
     rows.sort_by(|a, b| a.gb.total_cmp(&b.gb));
     for f in servers::found() {
         rows.push(ModelRow {
-            label: format!("{} · {}", f.api_model, f.app),
+            label: format!(
+                "{} · {} · {} · {}",
+                f.api_model,
+                f.app,
+                if f.local { "loopback" } else { "network" },
+                f.url
+            ),
             tier: String::new(),
             gb: f.bytes as f64 / GB,
             installed: true,
             fits: true,
             recommended: false,
-            current: f.id == current,
+            current: f.id == current && t.ready(),
             served_by: Some(f.app),
             id: f.id,
         });
@@ -341,6 +371,16 @@ fn chats(t: State<'_, Arc<Twyn>>) -> Res<Vec<ChatItem>> {
 }
 
 #[tauri::command]
+async fn search_chats(query: String, scope: Option<i64>) -> Res<Vec<store::ChatMatch>> {
+    tokio::task::spawn_blocking(move || {
+        let db = store::reopen().map_err(text)?;
+        store::search_chats(&db, &query, scope).map_err(text)
+    })
+    .await
+    .map_err(text)?
+}
+
+#[tauri::command]
 fn save_draft(t: State<'_, Arc<Twyn>>, id: i64, draft: String) -> Res<()> {
     store::set_draft(&t.db(), id, &draft).map_err(text)
 }
@@ -388,8 +428,13 @@ fn send(app: AppHandle, t: State<'_, Arc<Twyn>>, chat: i64, message: String, tur
 }
 
 #[tauri::command]
-fn stop(t: State<'_, Arc<Twyn>>) {
-    t.stop();
+fn tool_receipts(t: State<'_, Arc<Twyn>>, unresolved: bool) -> Res<Vec<String>> {
+    twyn::activity::list(&t.db(), unresolved).map_err(text)
+}
+
+#[tauri::command]
+async fn stop(t: State<'_, Arc<Twyn>>, chat: i64, turn: u64) -> Res<bool> {
+    Ok(t.stop_turn(chat, turn).await)
 }
 
 #[tauri::command]
@@ -402,6 +447,25 @@ fn answer_routine(t: State<'_, Arc<Twyn>>, id: u64, approve: bool) -> Res<bool> 
     t.answer_routine(id, approve).map_err(text)
 }
 
+#[tauri::command]
+fn list_routines(t: State<'_, Arc<Twyn>>) -> Res<serde_json::Value> {
+    let db = t.db();
+    Ok(serde_json::json!({
+        "routines": twyn::routines::list(&db).map_err(text)?,
+        "activity": twyn::routines::activity(&db, 10).map_err(text)?,
+    }))
+}
+
+#[tauri::command]
+fn pause_routine(t: State<'_, Arc<Twyn>>, id: i64, paused: bool) -> Res<()> {
+    twyn::routines::set_paused(&t.db(), id, paused).map_err(text)
+}
+
+#[tauri::command]
+fn delete_routine(t: State<'_, Arc<Twyn>>, id: i64) -> Res<()> {
+    twyn::routines::delete(&t.db(), id).map_err(text)
+}
+
 // ── Me and Settings ──────────────────────────────────────────────────────────
 
 #[tauri::command]
@@ -410,7 +474,8 @@ fn me() -> String {
 }
 
 #[tauri::command]
-fn save_me(content: String) -> Res<()> {
+fn save_me(lock: State<'_, Lock>, content: String) -> Res<()> {
+    lock.require_active()?;
     persona::save_me(&content).map_err(text)
 }
 
@@ -542,7 +607,8 @@ fn open_link(url: String) -> Res<()> {
 }
 
 #[tauri::command]
-async fn factory_reset(t: State<'_, Arc<Twyn>>) -> Res<()> {
+async fn factory_reset(t: State<'_, Arc<Twyn>>, lock: State<'_, Lock>) -> Res<()> {
+    lock.require_active()?;
     t.factory_reset().await.map_err(text)
 }
 
@@ -693,6 +759,15 @@ async fn install_update(app: AppHandle, t: State<'_, Arc<Twyn>>) -> Res<()> {
 /// Holds the one-Twyn-at-a-time lock while the app runs (None when another copy has it).
 struct Lock(Option<std::fs::File>);
 
+impl Lock {
+    fn require_active(&self) -> Res<()> {
+        self.0
+            .as_ref()
+            .map(|_| ())
+            .ok_or_else(|| "Twyn is already open elsewhere.".into())
+    }
+}
+
 fn main() {
     // The report is saved to the Desktop and copied; the next start can carry on as usual.
     twyn::report::install_crash_handler(|_, _| {});
@@ -767,6 +842,8 @@ fn main() {
             boot,
             intro,
             use_model,
+            network_servers,
+            approve_server,
             cancel_setup,
             retry_setup,
             finish_intro,
@@ -775,15 +852,20 @@ fn main() {
             model_list,
             remove_model,
             chats,
+            search_chats,
             open_chat,
             save_draft,
             new_chat,
             greet,
             delete_chat,
             send,
+            tool_receipts,
             stop,
             answer,
             answer_routine,
+            list_routines,
+            pause_routine,
+            delete_routine,
             me,
             save_me,
             settings,

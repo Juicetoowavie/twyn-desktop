@@ -83,7 +83,7 @@ Type a message and press Enter.
 
 `twyn ask "question"` runs without an interactive approval dialog. It declines approval prompts by default. `--yes` permits supported simple commands and ordinary file writes, including overwrites. Explicit Ask rules, deletions, private files, new routines and administrator actions still require interactive review. Use `twyn ask --help` for options.
 
-`twyn activity` shows the latest 30 tool receipts in the current profile. Match the number in a chat’s activity details to a receipt. **Completed** means the tool returned successfully. **Verified change** means Twyn also checked saved file contents or confirmed a supported single deletion. **Dispatched, outcome unknown** can mean a tool is still running or its result was lost. Check the state before retrying.
+Open **Settings → Access → Tool activity** or run `twyn activity` to review the latest 30 requests. Match the receipt number in chat to the record. Calls from the same request share a run ID. **Completed** means the tool returned successfully. **Verified change** means Twyn also checked saved file contents or confirmed a supported single deletion. **Dispatched, outcome unknown** can mean a tool is still running or its result was lost. Choose **Unknown outcomes** or run `twyn activity --unresolved` to see all retained dispatches with missing results. Inspect the affected file, routine or system state before retrying. Opening activity never repeats a command.
 
 ## Updates
 
@@ -96,13 +96,15 @@ Twyn keeps your chats, your Me page and your models on your computer. Some thing
 - **Downloads** of the AI engine come from GitHub, and models from Hugging Face.
 - **Update checks** ask GitHub which version is newest, once a day unless you turn them off.
 - **Web searches** send your search words to Exa, or to DuckDuckGo and Wikipedia if Exa is unavailable. Pages Twyn opens are fetched from the internet.
-- **Models served by another app** (Ollama, LM Studio, TabbyAPI) receive your messages and Me page wherever that app runs.
+- **Models served by another app** (Ollama, LM Studio, TabbyAPI) can receive chat history, Me, tool results and routine data. Loopback servers can forward data independently. Other addresses require approval each session: choose **Review network servers** in Models or press **N** in the terminal model picker. `twyn ask` requires exclusive access to the profile and cannot approve network servers.
 
-The local receipt table keeps roughly 1,000 recent tool records across chats, including timestamps, tool type, administrator flag and status. It contains no command arguments, file paths or output. These can still appear in the chat itself. Deleting a chat leaves the separate receipt metadata; factory reset clears it.
+The local receipt table keeps roughly 1,000 recent records, including timestamps, tool type, administrator flag, status, client, run ID and a chat number when available. It contains no command arguments, file paths or output. These can still appear in the chat itself. Deleting a chat removes its link to the receipts. Factory reset clears the receipts.
 
 Twyn reads files and lists folders without asking, except private places such as hidden folders and key files. After reading a file during a task, it asks before using the web tools. Check the exact command before approving it: the short description can miss details.
 
 **Permissions** in Settings apply to the selected model. Safe asks before commands and writes. Auto allows ordinary writes, supported simple commands, built-in system checks and selected read-only Unix disk queries without approval, including overwriting files. Unsafe also permits a single plain `rm`, `unlink` or `rmdir` target on Unix without flags. These changes can be permanent. Administrator access, other complex commands, private file requests and explicit Ask rules still require review. Switching models resets permissions to Safe.
+
+The file tool saves UTF-8 text up to 4 MiB. Blank writes require explicit approval. On Linux and macOS it checks the original again before replacing it. Avoid concurrent edits during saving. On Windows choose a new filename in an existing folder. Shell commands have separate permissions and do not use these file protections.
 
 After a failed file read or supported diagnostic, the model can try one different read-only check under the same permission rules. Declining a request, running an administrator command or encountering a failed write ends tool use for that turn. The model can still explain the outcome. Check for partial changes before trying again.
 

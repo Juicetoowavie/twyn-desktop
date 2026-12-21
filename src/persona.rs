@@ -1,6 +1,6 @@
 //! Who your twyn is and who you are, as plain Markdown files on this computer:
 //! `twyns/SOUL.md` (its name and personality, the same whichever model it runs on) and one
-//! `ME.md` about the user that every model reads. Nothing here ever leaves the machine.
+//! `ME.md` about the user. Profile content is included in requests to the selected model.
 use crate::engine::data_dir;
 use std::{path::PathBuf, sync::Mutex};
 
@@ -8,7 +8,15 @@ use std::{path::PathBuf, sync::Mutex};
 static ACTIVE: Mutex<String> = Mutex::new(String::new());
 
 pub fn set_active(model: &str) {
+    let _guard = profile_guard();
     *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = model.to_string();
+    // Migrate the active legacy soul once, only from the process running the model.
+    let shared = data_dir().join("twyns").join("SOUL.md");
+    if !shared.exists()
+        && let Ok(text) = std::fs::read_to_string(soul())
+    {
+        let _ = write(&shared, &text);
+    }
 }
 
 fn active() -> String {
@@ -27,12 +35,17 @@ pub fn soul_path(model: &str) -> PathBuf {
             }
         })
         .collect();
+    let folder = if matches!(folder.as_str(), "." | "..") {
+        "-"
+    } else {
+        &folder
+    };
     data_dir().join("twyns").join(folder).join("SOUL.md")
 }
 
 /// Your twyn's soul: one twyn keeps its name and personality across model changes.
-/// Older versions kept one soul per model (`twyns/<model>/SOUL.md`); the first time, the
-/// one in use (or else the most recently named) is copied here, and the old files are kept.
+/// Older versions kept one soul per model. Read it in place until activation or a save;
+/// read-only callers (including a second window) must not write during a reset.
 fn soul() -> PathBuf {
     let shared = data_dir().join("twyns").join("SOUL.md");
     if shared.exists() {
@@ -46,10 +59,10 @@ fn soul() -> PathBuf {
         .map(|e| e.path().join("SOUL.md"))
         .filter(|p| p.is_file())
         .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok());
-    if let Some(from) = Some(mine).filter(|p| p.is_file()).or(older) {
-        let _ = std::fs::copy(from, &shared);
-    }
-    shared
+    Some(mine)
+        .filter(|p| p.is_file())
+        .or(older)
+        .unwrap_or(shared)
 }
 
 pub fn me_path() -> PathBuf {
@@ -64,17 +77,69 @@ pub fn me() -> String {
 }
 
 static PROFILE: Mutex<()> = Mutex::new(());
+#[cfg(not(test))]
+static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+// Unit tests have independent thread-local profiles (engine::TEST_HOME).
+#[cfg(test)]
+thread_local! { static REVISION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+
+pub(crate) fn revision() -> u64 {
+    #[cfg(test)]
+    return REVISION.get();
+    #[cfg(not(test))]
+    REVISION.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+fn invalidate_learning() {
+    #[cfg(test)]
+    REVISION.set(revision() + 1);
+    #[cfg(not(test))]
+    REVISION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub(crate) fn begin_reset() -> std::sync::MutexGuard<'static, ()> {
+    let guard = profile_guard();
+    invalidate_learning();
+    *SAVED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    guard
+}
+
+pub(crate) fn profile_guard() -> std::sync::MutexGuard<'static, ()> {
+    PROFILE.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 pub fn save_me(text: &str) -> std::io::Result<()> {
-    let _guard = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
-    write(&me_path(), text)
+    let _guard = profile_guard();
+    write(&me_path(), text)?;
+    invalidate_learning();
+    Ok(())
 }
 
 fn write(path: &PathBuf, text: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(path, text)
+    // Readers see the complete old or new profile, including on a failed save.
+    use std::io::Write;
+    let tmp = path.with_extension("md.tmp");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    if tmp.try_exists()? {
+        std::fs::remove_file(&tmp)?;
+    }
+    let mut file = options.open(&tmp)?;
+    let result = file.write_all(text.as_bytes());
+    drop(file);
+    let result = result.and_then(|_| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result
 }
 
 /// The name the user gave their twyn, if any. The same on every model (`_model` is kept so
@@ -89,12 +154,17 @@ pub fn name(_model: &str) -> Option<String> {
 
 /// Name your twyn (on every model), keeping anything else already written in its soul.
 pub fn set_name(_model: &str, name: &str) -> std::io::Result<()> {
-    let path = soul();
-    let soul = std::fs::read_to_string(&path).unwrap_or_else(|_| {
-        "# Soul\n\nName:\n\nPersonality: warm, curious and direct. Short answers, \
+    let _guard = profile_guard();
+    let path = data_dir().join("twyns").join("SOUL.md");
+    let soul = match std::fs::read_to_string(soul()) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            "# Soul\n\nName:\n\nPersonality: warm, curious and direct. Short answers, \
          plain words, a little playful.\n"
-            .into()
-    });
+                .into()
+        }
+        Err(e) => return Err(e),
+    };
     let mut renamed = false;
     let mut out: Vec<String> = soul
         .lines()
@@ -123,10 +193,17 @@ pub fn notice() -> Option<(f32, String)> {
 /// Keep the read, duplicate check and write together across background passes and tools.
 /// Only a newly persisted fact should trigger a confirmation.
 pub fn remember(said: &str, fact: &str) -> std::io::Result<bool> {
+    remember_at(said, fact, revision())
+}
+
+pub(crate) fn remember_at(said: &str, fact: &str, expected: u64) -> std::io::Result<bool> {
     if !crate::local::worth_remembering(said, fact) {
         return Ok(false);
     }
-    let _guard = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = profile_guard();
+    if revision() != expected {
+        return Ok(false);
+    }
     let path = me_path();
     let mut page = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -295,6 +372,10 @@ fn remembering_fills_the_page() {
     assert!(!remember(said, "name: Sam, about me: loves hiking").unwrap());
     assert!(remember("I have a dog named Rex", "has a dog named Rex").unwrap());
     assert!(!remember("I have a dog named Rex", "- Has a dog named Rex.").unwrap());
+    let old = revision();
+    save_me(&me()).unwrap();
+    assert!(!remember_at("I have a dog named Max", "has a dog named Max", old).unwrap());
+    assert!(!me().contains("Max"));
     let me = me();
     assert!(
         me.contains("Name: Sam") && me.contains("About me: loves hiking"),

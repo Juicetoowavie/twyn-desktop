@@ -54,7 +54,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "write_file",
-        desc: "Create or overwrite a text file.",
+        desc: "Create or replace a text file in one call. Supply the entire final text; this never appends.",
         params: &[
             ("path", "File path, ~ allowed"),
             ("content", "Full file text"),
@@ -101,11 +101,13 @@ pub fn is_tool(name: &str) -> bool {
 }
 
 mod permissions;
+mod writes;
 pub use permissions::{
     Explained, Risk, auto, auto_warning, explain, load_auto, permission_mode, save_auto,
     save_permission_mode,
 };
 pub(crate) use permissions::{automatic, diagnostic, removal_target, unattended_command};
+pub(crate) use writes::{PreparedWrite, commit_write, prepare_write};
 
 /// Default approval policy, before applying any explicit auto-mode exceptions.
 pub fn needs_approval(name: &str, args: &Value, read_files: bool) -> bool {
@@ -170,7 +172,7 @@ pub fn check(name: &str, args: &Value) -> Result<(), String> {
     if args.get(crate::local::CUT_OFF).is_some() {
         return Err(format!(
             "Your {name} call was cut off before it finished, so nothing ran. \
-             Try again with less in one call (for a long file, write it in parts)."
+             Only retry if the complete request fits in one call. Never split a file replacement."
         ));
     }
     let Some(tool) = TOOLS.iter().find(|t| t.name == name) else {
@@ -366,7 +368,13 @@ pub(crate) async fn outcome(
                 }
             }
             "read_file" => read_path(arg(args, "path")),
-            "write_file" => write_file(arg(args, "path"), args["content"].as_str().unwrap_or("")),
+            "write_file" => {
+                let plan = prepare_write(args)?;
+                if plan.requires_confirmation() {
+                    return Err("Empty replacement requires interactive approval.".into());
+                }
+                commit_write(plan).await
+            }
             "web_search" => web_search(http, arg(args, "query"), report).await,
             "fetch_url" => fetch_url(http, arg(args, "url"), report).await,
             // Like schedule, this needs the actual user request and runs in local::run_call.
@@ -696,39 +704,6 @@ fn read_file(p: &str) -> Result<String, String> {
 fn absent(path: &std::path::Path) -> bool {
     path.symlink_metadata()
         .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-}
-
-fn write_file(p: &str, content: &str) -> Result<String, String> {
-    use std::io::{Read, Seek, Write};
-    let path = expand(p);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    // Verify through the same handle and bound the read even if another writer appends.
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .read(true)
-        .write(true)
-        .open(&path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    file.write_all(content.as_bytes())
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut saved = Vec::new();
-    file.rewind()
-        .and_then(|_| file.take(content.len() as u64 + 1).read_to_end(&mut saved))
-        .map_err(|e| format!("Write finished but verification failed: {e}"))?;
-    if saved != content.as_bytes() {
-        return Err(
-            "The saved contents differ from the requested text. Check the file before retrying."
-                .into(),
-        );
-    }
-    Ok(format!(
-        "Saved {} ({} bytes)",
-        path.display(),
-        content.len()
-    ))
 }
 
 async fn get_text(http: &Client, url: &str) -> Result<String, String> {
@@ -1317,22 +1292,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn write_label_counts_the_exact_verified_bytes() {
-        let path = std::env::temp_dir().join(format!(
-            "twyn-verify-{}-{}.txt",
-            std::process::id(),
-            crate::now()
-        ));
-        let name = path.to_str().unwrap();
+    fn write_label_counts_the_exact_bytes() {
         let content = " é\n";
-        assert!(absent(&path));
-        let label = label("write_file", &json!({"path":name,"content":content}));
+        let label = label("write_file", &json!({"path":"notes.txt","content":content}));
         assert!(label.ends_with("(4 bytes)"));
-        assert!(write_file(name, content).unwrap().ends_with("(4 bytes)"));
-        assert!(!absent(&path));
-        assert_eq!(std::fs::read(&path).unwrap(), content.as_bytes());
-        std::fs::remove_file(&path).unwrap();
-        assert!(absent(&path));
     }
 
     #[test]

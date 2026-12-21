@@ -686,28 +686,34 @@ pub fn connect(t: std::sync::Arc<crate::Twyn>, app: tauri::AppHandle) {
                         RunEvent::Ask { id: key, .. } | RunEvent::Routine { id: key, .. } => {
                             let password = matches!(event, RunEvent::Ask { password: true, .. });
                             let (tx, rx) = tokio::sync::oneshot::channel();
+                            let until =
+                                tokio::time::Instant::now() + std::time::Duration::from_secs(120);
                             current.lock().await.1 = Some((key, password, tx));
                             send(
                                 "Progress",
                                 &json!({"kind":"approval","prompt":event}).to_string(),
                             );
                             // A missing client, stale dialog or timeout never grants permission.
-                            let choice =
-                                tokio::time::timeout(std::time::Duration::from_secs(120), rx).await;
+                            let choice = tokio::time::timeout_at(until, rx).await;
                             current.lock().await.1 = None;
-                            if twyn::lockdown::enabled()
-                                || !t.running()
-                                || !matches!(choice, Ok(Ok(_)))
-                            {
-                                t.stop_hud();
+                            if twyn::lockdown::enabled() || !t.running() {
+                                t.expire_approval(key);
                                 answer = "Permission request closed. Nothing approved.".into();
                                 break;
+                            }
+                            if !matches!(choice, Ok(Ok(_))) || tokio::time::Instant::now() >= until
+                            {
+                                // Release only this sender. Let the worker record an
+                                // interruption and finish the turn normally.
+                                t.expire_approval(key);
+                                send("Progress", r#"{"kind":"thinking"}"#);
+                                continue;
                             }
                             if !matches!(choice, Ok(Ok(Choice::Review))) {
                                 let allow = matches!(choice, Ok(Ok(Choice::Allow)));
                                 if matches!(event, RunEvent::Routine { .. }) {
                                     if let Err(e) = t.answer_routine(key, allow) {
-                                        t.stop_hud();
+                                        t.expire_approval(key);
                                         answer = e.to_string();
                                         break;
                                     }
@@ -726,7 +732,7 @@ pub fn connect(t: std::sync::Arc<crate::Twyn>, app: tauri::AppHandle) {
                                         .to_string(),
                                 );
                             } else {
-                                t.stop_hud();
+                                t.expire_approval(key);
                                 answer =
                                     "Couldn’t open Twyn for approval. Nothing approved.".into();
                                 break;

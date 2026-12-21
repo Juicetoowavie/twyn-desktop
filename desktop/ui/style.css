@@ -401,6 +401,14 @@ main { position: relative; min-width: 0; min-height: 0; }
 .nav { background: none; border: none; padding: 2px 0; border-radius: 0; color: var(--steel); font-size: var(--s); }
 .nav:hover, .nav.on, .nav[aria-expanded="true"] { color: #fff; background: none; text-shadow: var(--bloom); }
 .recent { margin: 0 6px 6px; color: var(--dim); font-size: var(--s); letter-spacing: .1em; text-transform: uppercase; }
+.history-search { display:flex; gap:4px; margin:0 4px 8px; }
+.history-search input { flex:1; min-width:0; padding:6px; font-size:var(--s); }
+.history-search select { color:var(--silver); background:transparent; border:none; font:inherit; font-size:var(--s); }
+.history-search option { background:#17191c; }
+.history-hit { flex:none; text-align:left; padding:8px; background:transparent; border:none; }
+.history-hit span { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.history-hit small { color:var(--silver); overflow-wrap:anywhere; white-space:normal; }
+.msg.history-match { outline:1px solid var(--ice); outline-offset:5px; scroll-margin:8px; }
 .chat-list { flex: 1; overflow-y: auto; min-height: 0; display: flex; flex-direction: column; gap: 1px; }
 .chat-item { display: flex; align-items: baseline; gap: 10px; padding: 7px 10px; border-radius: 10px; position: relative; cursor: pointer; color: var(--silver); font-size: var(--m); }
 .chat-item .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -510,7 +518,7 @@ input.volume::-moz-range-thumb { width: 14px; height: 14px; border: none; border
 .card h2 { margin: 0; font-size: var(--l); }
 .ask-label { font-family: var(--mono); font-size: var(--s); white-space: pre-wrap; word-break: break-word; margin: 0; padding: 12px 14px; border-radius: 12px; background: rgba(0,0,0,0.5); border: 1px solid var(--line); max-height: 300px; overflow-y: auto; }
 .row { display: flex; gap: 10px; justify-content: flex-end; }
-#ask-summary { overflow-wrap: anywhere; }
+#ask-summary { overflow-wrap: anywhere; white-space: pre-wrap; max-height: 28vh; overflow: auto; }
 #ask-risk, #auto-mark { color: var(--ice); font-size: var(--s); }
 #lockdown-status, #lockdown-mark { color: var(--ice); font-size: var(--s); white-space: nowrap; }
 #lockdown-status { align-self: flex-start; margin: 8px 6px 0; }

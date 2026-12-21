@@ -1427,7 +1427,13 @@ fn models(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete:
             None => "untested".into(),
         };
         let mut here: Vec<Span> = vec![];
-        if r.id == app.model && app.engine.is_some() {
+        if let Some(server) = crate::servers::get(&r.id) {
+            let kind = if server.local { "loopback" } else { "network" };
+            here.push(format!("{kind} {}", server.url).fg(th().warn));
+            if r.id == app.model && app.engine.is_some() {
+                here.push(" · in use".fg(th().accent));
+            }
+        } else if r.id == app.model && app.engine.is_some() {
             here.push("in use".fg(th().accent).bold());
         } else if r.installed {
             here.push("installed".fg(th().text));
@@ -1513,7 +1519,7 @@ fn models(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete:
     } else if app.download.is_some() {
         "↑↓ choose · C cancel download · T test · Del remove · Esc back"
     } else {
-        "↑↓ choose · Enter download & use · T test · Del remove · Esc back"
+        "↑↓ choose · Enter use · N network servers · T test · Del remove · Esc back"
     };
     f.render_widget(
         Paragraph::new(hint.fg(th().dim)).centered(),

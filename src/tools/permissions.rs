@@ -41,16 +41,14 @@ pub fn explain(name: &str, args: &Value) -> Explained {
     let path = arg(args, "path");
     let (summary, risk) = match name {
         "run_command" => describe(arg(args, "command")),
-        "write_file" => {
-            let (dir, file) = path
-                .rsplit_once(['/', '\\'])
-                .unwrap_or(("the current folder", path));
-            let dir = if dir.is_empty() { "/" } else { dir };
-            (
-                format!("Saves {file} in {dir}, replacing it if it exists"),
-                Changes,
-            )
-        }
+        "write_file" if arg(args, "content").is_empty() => (
+            format!("Warning: saving blank text to {path} can erase all existing contents."),
+            Deletes,
+        ),
+        "write_file" => (
+            format!("Saves the complete text to {path}, replacing any existing contents"),
+            Changes,
+        ),
         "read_file" if super::private(&super::expand(path)) => {
             (format!("Opens a private file: {path}"), Looks)
         }
@@ -262,7 +260,7 @@ pub fn auto_warning(model: &str) -> &'static str {
 // grammar for combining read-only diagnostics.
 pub(crate) fn automatic(name: &str, args: &Value) -> bool {
     match name {
-        "write_file" => ordinary_path(arg(args, "path")),
+        "write_file" => !arg(args, "content").is_empty() && ordinary_path(arg(args, "path")),
         "run_command" => {
             let cmd = arg(args, "command");
             simple_command(cmd)

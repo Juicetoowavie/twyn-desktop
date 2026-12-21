@@ -706,6 +706,7 @@ pub async fn prepare(
         };
         servers::detect(http).await;
         let f = servers::get(model_id).ok_or(servers::Asleep(app))?;
+        servers::require_allowed(&f.url)?;
         persona::set_active(&f.id);
         let server = Server::external(&f.url, &f.api_model, &f.id, f.app, f.context);
         return Ok(Prepared {
@@ -749,7 +750,13 @@ pub async fn prepare(
 /// address that accepts the connection counts (a waker holds it while the model loads);
 /// progress is time against how long the last wake took, never past 95% until it answers.
 /// Returns how long it took.
-async fn wake(http: &Client, app: &'static str, expected: f64, progress: &Progress) -> Result<f64> {
+async fn wake(
+    _http: &Client,
+    app: &'static str,
+    expected: f64,
+    progress: &Progress,
+) -> Result<f64> {
+    let http = crate::local::direct_client()?;
     let stage = match app {
         "TabbyAPI" => "Waking TabbyAPI",
         "Ollama" => "Waking Ollama",
@@ -779,6 +786,11 @@ async fn wake(http: &Client, app: &'static str, expected: f64, progress: &Progre
         if reply.is_ok_and(|r| r.status().is_success()) {
             return Ok(started.elapsed().as_secs_f64());
         }
+    }
+    if crate::servers::needs_review(app) {
+        anyhow::bail!(
+            "Review the saved {app} network address in Models before connecting. Noninteractive requests require a loopback or installed model."
+        );
     }
     Err(crate::servers::Asleep(app).into())
 }

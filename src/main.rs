@@ -509,10 +509,10 @@ impl App {
         for f in servers::found() {
             rows.push(ModelRow {
                 id: f.id.clone(),
-                label: format!("{} · {}", f.api_model, f.app),
+                label: format!("{} · {} · {}", f.api_model, f.app, f.url),
                 bytes: f.bytes,
                 score: None,
-                catalog: None,
+                catalog: Some(servers::as_choice(&f)),
                 installed: true,
                 fits: true,
                 recommended: false,
@@ -808,6 +808,7 @@ impl App {
         let turns = self.chats[i].turns.clone();
         let (memory, _) = self.memory(i);
         let messages = local::context_with(&turns, &self.chats[i].draft, &memory);
+        let chat_id = self.chats[i].id;
         let (tx, rx) = mpsc::unbounded_channel();
         self.debug.requests += 1;
         self.debug.last = None;
@@ -816,7 +817,10 @@ impl App {
             let res = if opener {
                 local::greet(&http, &at, &turns, &memory, &tx).await
             } else {
-                local::agent(http, at, messages, &tx).await
+                match twyn::activity::Run::new(Some(chat_id), "terminal") {
+                    Ok(run) => run.track(local::agent(http, at, messages, &tx)).await,
+                    Err(e) => Err(e),
+                }
             };
             let _ = tx.send(Update::Done(res));
         });
@@ -938,6 +942,17 @@ impl App {
         let Some(run) = &mut self.run else {
             return Ok(());
         };
+        if run.ask.as_ref().is_some_and(|ask| ask.reply.is_closed()) {
+            run.ask = None;
+        }
+        if self
+            .routines
+            .pending
+            .as_ref()
+            .is_some_and(|(_, decision)| decision.is_closed())
+        {
+            self.routines.pending = None;
+        }
         let Some(rx) = run.rx.as_mut() else {
             return Ok(());
         };
@@ -1098,6 +1113,7 @@ fn frame(t: &mut ratatui::DefaultTerminal, draw: impl FnOnce(&mut ratatui::Frame
 }
 
 async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
+    let mut review: Option<(Vec<String>, usize)> = None;
     let mut tour = twyn::tour::pending(&app.db).then_some(0usize);
     let http = local::client()?;
     app.refresh(&http);
@@ -1107,6 +1123,7 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
     loop {
         let locked = lockdown::enabled();
         if app.locked != locked {
+            review = None;
             app.cancel_work();
             app.locked = locked;
             app.settings.lock_confirm = None;
@@ -1160,7 +1177,27 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
         } else {
             app.debug.telemetry = Default::default();
         }
-        if let Some(index) = tour {
+        let mut visible = false;
+        if let Some((urls, index)) = &review {
+            frame(t, |f| {
+                use ratatui::widgets::{Paragraph, Wrap};
+                let area = f.area();
+                let prompt = Paragraph::new(format!(
+                    "Network server {} of {}\n\n{}\n\n{}\n\nLeft/right: browse    Y: allow this address    Esc: cancel",
+                    index + 1, urls.len(), urls[*index], servers::DISCLOSURE
+                )).wrap(Wrap { trim: false });
+                visible =
+                    area.width > 0 && prompt.line_count(area.width) <= usize::from(area.height);
+                if visible {
+                    f.render_widget(prompt, area);
+                } else {
+                    f.render_widget(
+                        Paragraph::new("Enlarge the terminal to review this address or press Esc."),
+                        area,
+                    );
+                }
+            })?;
+        } else if let Some(index) = tour {
             frame(t, |f| ui::tour(f, index))?;
         } else if let (Screen::Onboard, Some(ob)) = (&app.screen, &app.onboard) {
             let ready = app.engine.as_ref().is_some_and(|e| e.model == app.model);
@@ -1209,6 +1246,34 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
         if ctrl && matches!(k.code, K::Char('q' | 'c')) {
             break;
         }
+        if let Some((urls, index)) = review.take() {
+            match k.code {
+                K::Esc => {}
+                K::Char('y' | 'Y') if visible && !ctrl && k.kind == KeyEventKind::Press => {
+                    let url = &urls[index];
+                    app.note = match servers::approve(url) {
+                        Ok(()) => {
+                            let found = servers::detect(&http).await;
+                            if found.iter().any(|f| &f.url == url) {
+                                format!("Approved {url}. Choose a model.")
+                            } else {
+                                format!("Approved {url}. No new models answered.")
+                            }
+                        }
+                        Err(e) => e.to_string(),
+                    };
+                }
+                _ => {
+                    let next = match k.code {
+                        K::Left => (index + urls.len() - 1) % urls.len(),
+                        K::Right => (index + 1) % urls.len(),
+                        _ => index,
+                    };
+                    review = Some((urls, next));
+                }
+            }
+            continue;
+        }
         if let Some(index) = tour {
             match k.code {
                 K::Left | K::Backspace => tour = Some(index.saturating_sub(1)),
@@ -1225,7 +1290,10 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
         }
         let onboarding = app.onboard.is_some();
         if !onboarding && (app.routines.open || app.routines.pending.is_some()) {
-            app.routines.key(&app.db, k.code)?;
+            if let Err(e) = app.routines.key(&app.db, k.code) {
+                app.routines.alert = format!("Could not update routines: {e}");
+                app.routines.open = false;
+            }
             continue;
         }
         if app.debug.help {
@@ -1274,6 +1342,17 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
             continue;
         }
         match k.code {
+            K::Char('n' | 'N')
+                if !ctrl && !locked && matches!(app.screen, Screen::Models { .. }) =>
+            {
+                let urls = servers::pending();
+                if urls.is_empty() {
+                    app.note = "No network addresses awaiting approval.".into();
+                } else {
+                    review = Some((urls, 0));
+                }
+                continue;
+            }
             K::Char('q' | 'c') if ctrl => break,
             K::Char('d') if ctrl && matches!(app.screen, Screen::Chat(_)) => {
                 app.debug.open = !app.debug.open;
@@ -1722,7 +1801,7 @@ fn chat_key(app: &mut App, http: &reqwest::Client, key: K, ctrl: bool, i: usize)
             let ran = !r.text.trim().is_empty();
             app.run = None;
             app.status = if ran {
-                "Stopped · steps so far are not saved; your message is kept".into()
+                "Stopped · check twyn activity before retrying. Message kept.".into()
             } else {
                 "Stopped · your message is kept".into()
             }
@@ -1764,9 +1843,25 @@ async fn main() -> Result<()> {
     });
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).is_some_and(|a| a == "activity") {
-        let rows = twyn::activity::recent(&store::open()?)?;
+        let unresolved = args.get(2).is_some_and(|s| s == "--unresolved");
+        anyhow::ensure!(
+            args.len() == 2 || (args.len() == 3 && unresolved),
+            "Usage: twyn activity [--unresolved]"
+        );
+        let rows = twyn::activity::list(&store::open()?, unresolved)?;
         if rows.is_empty() {
-            println!("No recorded tool requests.");
+            println!(
+                "{}",
+                if unresolved {
+                    "No dispatched tools with unknown outcomes."
+                } else {
+                    "No recorded tool requests."
+                }
+            );
+        } else if unresolved {
+            println!(
+                "These tools may still be running. Check the target before retrying; no action was repeated."
+            );
         }
         for row in rows {
             println!("{row}");
@@ -1785,7 +1880,7 @@ async fn main() -> Result<()> {
             changelog::VERSION
         );
         println!("  twyn --lockdown on|off|status  set or check offline mode for both apps");
-        println!("  twyn activity                  recent local tool receipts");
+        println!("  twyn activity [--unresolved]   recent receipts or all unknown dispatches");
         return Ok(());
     }
     // Before anything else: no install, data folder, scan or download just to print this.
@@ -1832,11 +1927,10 @@ async fn main() -> Result<()> {
         );
         return Ok(());
     }
-    let db = store::open()?;
     if args.get(1).is_some_and(|a| a == "ask") {
-        drop(db);
         return cli::ask(&args[2..]).await;
     }
+    let db = store::open()?;
     // One window at a time, so two copies don't each start an engine for the same model.
     let Some(_lock) = store::lock()? else {
         println!("Twyn is already open in another window. Close it first.");

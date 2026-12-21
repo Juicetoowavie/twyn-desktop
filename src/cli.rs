@@ -57,8 +57,10 @@ pub async fn ask(args: &[String]) -> Result<()> {
             _ => words.push(a.clone()),
         }
     }
+    // The agent's remember tool and background learning both update the shared profile.
+    std::fs::create_dir_all(engine::data_dir())?;
+    let _active = crate::store::lock()?.context("Close the other Twyn window before using ask.")?;
     let http = local::client()?;
-    let hw = crate::hardware::Hardware::detect();
     let (tx, mut progress) = tokio::sync::mpsc::unbounded_channel::<crate::download::Step>();
     tokio::spawn(async move {
         let mut last = "";
@@ -81,12 +83,19 @@ pub async fn ask(args: &[String]) -> Result<()> {
         "Lockdown requires a locally installed Twyn model."
     );
     let hints = crate::store::hints(&db, &id);
+    // A server chooses its own hardware. Only size engines we start ourselves.
+    let external = crate::servers::app_of(&id);
+    let hw = if external.is_some() {
+        Default::default()
+    } else {
+        crate::hardware::Hardware::detect()
+    };
     let server = engine::prepare(&http, &hw, &id, hints, &tx).await?.server;
     let at = server.endpoint();
     eprintln!(
         "… ready: {} on {} · {}{}",
         server.model,
-        hw.summary(),
+        external.map(str::to_owned).unwrap_or_else(|| hw.summary()),
         engine::describe(&server.variant),
         if server.drafting {
             " · drafting ahead"
@@ -172,7 +181,11 @@ async fn turn(
     let msgs = local::context_with(history, q, memory);
     let task = tokio::spawn({
         let (h, a) = (http.clone(), at.clone());
-        async move { local::agent(h, a, msgs, &tx).await }
+        async move {
+            twyn::activity::Run::new(None, "ask")?
+                .track(local::agent(h, a, msgs, &tx))
+                .await
+        }
     });
     let mut text = String::new();
     let mut out = std::io::stdout();
@@ -224,8 +237,7 @@ async fn turn(
                 let _ = reply.send(yes);
             }
             Update::Routine(_, reply) => {
-                println!("\n      Routine declined. Review new routines in the interactive app.");
-                let _ = reply.send(false);
+                let _ = reply.send(twyn::routines::Decision::ReviewRequired);
             }
             _ => {}
         }

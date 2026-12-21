@@ -198,7 +198,7 @@ function select(i) {
 }
 
 document.addEventListener("keydown", (e) => {
-  if (!$("#choose").classList.contains("on")) return;
+  if (!$("#choose").classList.contains("on") || document.querySelector(".modal:not([hidden]), dialog[open]")) return;
   const n = intro.data.choices.length;
   if (e.key === "ArrowRight") select((intro.pick + 1) % n);
   if (e.key === "ArrowLeft") select((intro.pick + n - 1) % n);
@@ -251,11 +251,13 @@ async function wake() {
 /** Every model, for people who know what they want. */
 async function pickManually() {
   const rows = await invoke("model_list");
+  const network = await networkButton(() => { close(); return pickManually(); });
   const close = () => modal.remove();
   const modal = h("div", { class: "modal", onclick: (e) => e.target === modal && close() },
     h("div", { class: "card glass", style: "width:min(760px,calc(100% - 40px));max-height:80vh;overflow-y:auto" },
       h("h2", {}, "All models"),
       h("p", { class: "dim" }, "Twyn's suggestions are tuned to this computer. A model that doesn't fit will be slow or won't start."),
+      network,
       rows.map((r) => modelRow(r, async () => { close(); await choose({ id: r.id, label: r.label }); })),
       h("div", { class: "row" }, h("button", { onclick: close }, "Back")),
     ));
@@ -329,8 +331,62 @@ function ago(seconds) {
   return `${Math.floor(s / 86400)}d ago`;
 }
 
+const historyQuery = h("input", {type:"search", maxlength:128, autocomplete:"off", spellcheck:"false",
+  placeholder:"Search messages", "aria-label":"Search saved messages on this device"});
+const historyScope = h("select", {"aria-label":"Search scope"},
+  h("option", {value:"all"}, "All chats"), h("option", {value:"current"}, "This chat"));
+const historyResults = h("nav", {class:"chat-list history-results", hidden:true, "aria-label":"Message matches"});
+$(".recent").after(h("div", {class:"history-search"}, historyQuery, historyScope));
+$(".chat-list").after(historyResults);
+let historyVersion = 0, historyTimer, recentVersion = 0;
+
+function searchRecent() {
+  clearTimeout(historyTimer);
+  const version = ++historyVersion;
+  const query = historyQuery.value.trim();
+  const scope = historyScope.value === "current" ? state.chat?.id : null;
+  $(".chat-list").hidden = !!query;
+  historyResults.hidden = !query;
+  historyResults.replaceChildren();
+  if (!query) return;
+  const status = h("span", {class:"note", role:"status"}, "Searching…");
+  historyResults.append(status);
+  if (scope === undefined) {
+    status.textContent = "Open a chat to search it.";
+    return;
+  }
+  historyTimer = setTimeout(async () => {
+    try {
+      const hits = await invoke("search_chats", {query, scope});
+      if (version !== historyVersion) return;
+      status.textContent = hits.length === 40 ? "First 40 matches" :
+        hits.length ? `${hits.length} ${hits.length === 1 ? "match" : "matches"}` : "No messages found.";
+      for (const hit of hits) {
+        historyResults.append(h("button", {class:"history-hit", onclick:() => {
+          if (version === historyVersion) openChat(hit.id, {hit, query, version});
+        }}, h("span", {}, hit.title), h("small", {}, `${hit.reply ? "Twyn" : "You"} · ${hit.snippet}`)));
+      }
+    } catch {
+      if (version === historyVersion) status.textContent = "Couldn’t search messages.";
+    }
+  }, 200);
+}
+historyQuery.oninput = historyScope.onchange = searchRecent;
+historyQuery.onkeydown = e => {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    historyQuery.value = "";
+    searchRecent();
+  }
+  if (e.key === "Enter" && !e.isComposing) $("button", historyResults)?.click();
+};
+window.addEventListener("focus", () => { if (historyQuery.value) searchRecent(); });
+
 async function refreshChats() {
+  const version = ++recentVersion;
+  searchRecent();
   const chats = await invoke("chats");
+  if (version !== recentVersion) return chats;
   const nav = $(".chat-list");
   // Redraw only when the list itself changed (a new chat, a title, the order, the open one).
   const key = JSON.stringify([state.chat?.id, ago(Date.now() / 1000), chats.map((c) => [c.id, c.title, ago(c.updated)])]);
@@ -375,19 +431,32 @@ function restoreMessage(text) {
   saveDraft();
 }
 
-async function switchChat(id) {
+async function switchChat(id, match) {
   if (switching) return false;
   switching = true;
   const box = $("#message");
   box.readOnly = true;
   try {
     if (!(await saveDraft())) return false;
-    state.chat = await (id ? invoke("open_chat", {id}) : invoke("new_chat"));
+    const next = await (id ? invoke("open_chat", {id}) : invoke("new_chat"));
+    if (match) {
+      const {hit, query, version} = match;
+      if (version !== historyVersion) return false;
+      const turn = next.turns[hit.turn];
+      const text = turn && (hit.reply ? splitHistory(turn[1]).text : turn[0]);
+      if (!text?.toLowerCase().includes(query.toLowerCase())) {
+        searchRecent();
+        toast("That message is no longer available.");
+        return false;
+      }
+    }
+    state.chat = next;
     box.value = state.chat.draft || "";
     show("chat");
     grow();
     return true;
   } catch (e) {
+    if (match) searchRecent();
     toast(String(e));
     return false;
   } finally {
@@ -396,12 +465,12 @@ async function switchChat(id) {
   }
 }
 
-async function openChat(id) {
-  if (state.running && state.chat && state.chat.id !== id) return toast("Your twyn is still answering. Stop it first.");
-  if (!(await switchChat(id))) return;
-  renderChat();
+async function openChat(id, match) {
+  if (state.running && (match || (state.chat && state.chat.id !== id))) return toast("Your twyn is still answering. Stop it first.");
+  if (!(await switchChat(id, match))) return;
+  renderChat(match?.hit);
   refreshChats();
-  $("#message").focus();
+  if (!match) $("#message").focus();
 }
 
 async function newChat() {
@@ -532,20 +601,27 @@ function toolActivity({ tool, target }) {
 }
 
 /** Draw a whole chat: only when one is opened. New messages are added one at a time. */
-function renderChat() {
+function renderChat(hit) {
   clearMemoryNote();
   const box = $(".messages");
   const parts = [];
-  for (const [said, reply] of state.chat.turns) {
+  let target;
+  for (const [index, [said, reply]] of state.chat.turns.entries()) {
     if (said) parts.push(userMsg(said));
     parts.push(twynMsg(reply));
+    if (hit?.turn === index) target = parts.at(hit.reply ? -1 : -2);
   }
   if (state.pending) parts.push(userMsg(state.pending, true));
   if (state.live) parts.push(liveMsg());
   if (hudStream?.chat === state.chat.id && !state.running)
     parts.push(...previewHud());
   box.replaceChildren(...parts);
-  box.scrollTop = box.scrollHeight;
+  if (target) {
+    target.classList.add("history-match");
+    target.tabIndex = -1;
+    target.focus({preventScroll:true});
+    target.scrollIntoView({block:target.offsetHeight > box.clientHeight ? "start" : "center"});
+  } else box.scrollTop = box.scrollHeight;
 }
 
 function userMsg(text, pending = false) {
@@ -738,7 +814,10 @@ listen("run", ({ payload }) => {
       updateLive(); timeActivity();
       break;
     case "tool":
-      if (event.phase === "start") act(...toolActivity(event));
+      if (event.phase === "start") {
+        state.live.toolStarted = true;
+        act(...toolActivity(event));
+      }
       else act("thinking", "thinking…");
       break;
     // The record names the site being read while a page loads.
@@ -754,10 +833,11 @@ listen("run", ({ payload }) => {
     }
     case "failed": {
       const said = state.pending;
+      const possibleEffect = state.live?.toolStarted || state.live?.lines.some(s => s.startsWith("› "));
       dropLive();
       finishRun();
-      restoreMessage(said);
-      $(".messages").append(h("p", { class: "note-line" }, event.message + (said ? ". Your message is back in the box to try again." : "")));
+      if (!possibleEffect) restoreMessage(said);
+      $(".messages").append(h("p", { class: "note-line" }, event.message + (possibleEffect ? " Check Settings → Access → Tool activity before trying again." : said ? ". Your message is back in the box." : "")));
       break;
     }
   }
@@ -811,22 +891,28 @@ async function send() {
 
 async function stop() {
   if (!state.running || state.stopping) return;
+  const turn = state.turn, chat = state.chat.id;
   state.stopping = true;
-  try { await invoke("stop"); }
+  setComposer();
+  try { if(!await invoke("stop",{chat,turn})) return; }
   catch(e) { return toast(String(e)); }
-  finally { state.stopping = false; }
-  if (!state.running) return;
+  finally { state.stopping = false; setComposer(); }
+  if (!state.running || state.turn !== turn || state.chat?.id !== chat) return;
+  const started = state.live?.lines.some(line => line.startsWith("› ")) || state.live?.toolStarted;
+  const pending = state.pending;
   dropLive();
   finishRun();
+  if (!started && !$("#message").value) restoreMessage(pending);
   $("#message").focus();
-  toast("Reply stopped");
+  toast(started ? "Reply stopped. Check Settings → Access → Tool activity before retrying." : "Reply stopped", started ? 7000 : 2500);
 }
 
 function setComposer() {
   const btn = $("#send-btn");
+  btn.disabled = !!state.stopping;
   btn.classList.toggle("stop", state.running);
-  btn.textContent = state.running ? "■" : "↑";
-  btn.setAttribute("aria-label", state.running ? "Stop" : "Send");
+  btn.textContent = state.stopping ? "…" : state.running ? "■" : "↑";
+  btn.setAttribute("aria-label", state.stopping ? "Stopping" : state.running ? "Stop" : "Send");
 }
 
 function grow() {
@@ -908,10 +994,10 @@ function askRoutine(ev) {
   $("#ask-risk").dataset.risk = "changes";
   state.ask = { kind: "routine", id: ev.id };
   $("#ask .small").replaceChildren(toolIcon("clock"), "set up a routine?");
-  $(".ask-label").textContent = `${ev.message}\n\nWhen: ${ev.when}\nDoes: ${ev.action}\n\nRoutines run while Twyn is open.`;
+  $(".ask-label").textContent = `${ev.preview}\n\nRoutines run while Twyn is open. Manage them in Settings → Routines.`;
   $("#ask-yes").textContent = "Save routine";
   $("#ask").hidden = false;
-  $("#ask-yes").focus();
+  $("#ask-no").focus();
 }
 
 async function reply(approve) {
@@ -921,8 +1007,11 @@ async function reply(approve) {
   if (state.running) act("thinking", "thinking…");
   if (a.kind === "ask") await invoke("answer", { id: a.id, approve });
   else {
-    const saved = await invoke("answer_routine", { id: a.id, approve }).catch((e) => toast(String(e)));
-    if (saved) toast("Routine saved");
+    try {
+      const saved = await invoke("answer_routine", { id: a.id, approve });
+      toast(saved ? "Routine saved · Settings → Routines" : "Routine declined");
+      if (saved) refreshOpenRoutines();
+    } catch (e) { toast(String(e), 8000); }
   }
 }
 function closeAsk() {
@@ -1067,6 +1156,52 @@ async function setAutoMode(model, mode) {
   return true;
 }
 
+let routineRequest = 0;
+function refreshOpenRoutines() {
+  const panel = $('.settings-panel[aria-label="Routines"]');
+  if (panel && state.page === "settings") refreshRoutines(panel, state.boot.lockdown);
+}
+
+async function refreshRoutines(panel, locked) {
+  const request = ++routineRequest;
+  const current = () => request === routineRequest && panel.getAttribute("aria-label") === "Routines";
+  const refresh = () => refreshRoutines(panel, locked);
+  const reload = h("button", { onclick: refresh }, "Refresh");
+  try {
+    const { routines, activity } = await invoke("list_routines");
+    if (!current()) return;
+    const rows = routines.map(r => {
+      const action = r.paused ? "Resume" : "Pause";
+      const pause = h("button", { disabled: locked, onclick: () => change(false) }, action);
+      const remove = h("button", { class: "danger", disabled: locked, onclick: () => change(true) }, "Delete");
+      async function change(deleting) {
+        if (deleting && !await confirmDialog("Delete routine?", `${r.label} · ${r.spec}`, "Delete")) return;
+        if (panel.getAttribute("aria-label") !== "Routines") return;
+        pause.disabled = remove.disabled = true;
+        try {
+          if (deleting) await invoke("delete_routine", { id: r.id });
+          else await invoke("pause_routine", { id: r.id, paused: !r.paused });
+        } catch (e) { toast(String(e)); }
+        finally { if (panel.getAttribute("aria-label") === "Routines") refresh(); }
+      }
+      const threshold = r.spec.includes(":");
+      const timing = r.paused ? "Paused" : locked ? "Paused in Lockdown"
+        : `${threshold ? "Next check" : "Next run"}: ${r.next}`;
+      const schedule = r.spec.replace("disk_below_gb:", "Disk below ").replace("ram_below_mb:", "RAM below ")
+        + (threshold ? (r.spec.startsWith("disk") ? " GB" : " MB") : "");
+      return settingRow(r.label, `${r.action.replace("_", " ")} · ${schedule} · ${timing}`, pause, remove);
+    });
+    panel.replaceChildren(
+      settingRow("Routines", locked ? "Paused in Lockdown." : "Runs while Twyn is open. Times are local.", reload),
+      ...(rows.length ? rows : [settingRow("No saved routines", "Ask Twyn to remind you to stretch daily at 9 AM.")]),
+      h("h3", {}, "Recent results"),
+      ...(activity.length ? activity.map(([at, result]) => settingRow(at, result)) : [h("span", {}, "No runs yet.")])
+    );
+  } catch (e) {
+    if (current()) panel.replaceChildren(settingRow("Couldn’t load routines", String(e), reload));
+  }
+}
+
 let settingsCategory="General";
 async function renderSettings(category=settingsCategory) {
   const s = await invoke("settings");
@@ -1121,6 +1256,29 @@ async function renderSettings(category=settingsCategory) {
     finally{depth.disabled=locked;}
   };
 
+  const receipts = h("div", {class:"changelog",hidden:true,"aria-live":"polite"});
+  const review = h("button", { "aria-expanded":"false" }, "Review");
+  let receiptRequest = 0;
+  async function showActivity(unresolved) {
+    const version = ++receiptRequest;
+    try {
+      const rows = await invoke("tool_receipts", {unresolved});
+      if (version !== receiptRequest) return;
+      receipts.replaceChildren(
+        h("p", {}, "An unknown outcome may still be running or may have been interrupted. Check the file or routine before repeating a change. A completed command alone does not prove a change."),
+        h("button", {onclick:()=>showActivity(!unresolved)}, unresolved ? "Show recent" : "Unknown outcomes"),
+        h("button", {onclick:()=>showActivity(unresolved)}, "Refresh"),
+        ...rows.map(line => h("p", {}, line))
+      );
+      if (!rows.length) receipts.append(h("p", {}, unresolved ? "No unknown outcomes." : "No recorded actions."));
+    } catch(e) { if(version === receiptRequest) receipts.textContent = String(e); }
+  }
+  review.onclick = () => {
+    receipts.hidden = !receipts.hidden;
+    review.textContent = receipts.hidden ? "Review" : "Hide";
+    review.setAttribute("aria-expanded", String(!receipts.hidden));
+    if (!receipts.hidden) showActivity(false);
+  };
   const groups = {
     General: [
     settingRow("Your twyn's name", null, name, h("button", { onclick: saveName }, "Save")),
@@ -1131,7 +1289,10 @@ async function renderSettings(category=settingsCategory) {
     settingRow("Lockdown", locked ? "Offline in both apps. Only installed Twyn models can run. Web search, Worldpapers, updates, file and terminal tools, and routines are paused." : "Keep both apps offline. Use installed Twyn models only.", lock),
     settingRow("Permissions", "Safe asks before commands and writes. Auto runs supported commands and saves files. Unsafe also allows single-file deletion on Unix. Private data, administrator actions, complex commands and Ask rules still require approval.", mode),
     settingRow("Abilities", "Choose which tools your twyn can use.", h("button",{onclick:()=>openDrawer("abilities")},"Manage")),
+    settingRow("Tool activity", "Latest 30 requests across chats, grouped by run ID. Includes interrupted actions.", review),
+    receipts,
     ],
+    Routines: [h("span", { role: "status" }, "Loading routines…")],
     Integrations: [h("span",{role:"status"},"Checking integrations…")],
     "Sound & display": [
     settingRow("Background ambience", "A quiet spaceship hum behind everything.", toggle(sound.prefs.ambience, (on) => sound.setAmbience(on), "Background ambience")),
@@ -1165,6 +1326,7 @@ async function renderSettings(category=settingsCategory) {
     for (const button of nav.children) button.setAttribute("aria-pressed",String(button.textContent===label));
     panel.setAttribute("aria-label",label);
     panel.replaceChildren(...groups[label]);
+    if (label === "Routines") refreshRoutines(panel, locked);
     if (label === "Integrations") refreshIntegrations(panel, locked);
     page.scrollTop=0;
   }
@@ -1260,13 +1422,33 @@ listen("update_available", ({ payload }) => {
   t.hidden = false;
 });
 
-listen("routine_alert", ({ payload }) => payload && toast(payload, 8000));
+listen("routine_alert", ({ payload }) => {
+  if (payload) toast(payload, 8000);
+  refreshOpenRoutines();
+});
+
+async function networkButton(refresh) {
+  const { urls, warning } = await invoke("network_servers");
+  if (!urls.length) return null;
+  return h("button", { onclick: async () => {
+    const url = await choices("Network model servers",
+      "Saved and possible addresses. Choose one to review before Twyn connects.",
+      urls.map((address) => [address, address]));
+    if (!url) return;
+    const check = h("input", { type: "checkbox" });
+    const consent = h("label", { style: "overflow-wrap:anywhere" }, check, ` I trust ${url} with this data.`);
+    if (!await confirmDialog("Allow this network server?", warning, "Allow for this session", consent, () => check.checked)) return;
+    try { await invoke("approve_server", { url }); }
+    catch (e) { toast(String(e), 7000); }
+    await refresh();
+  } }, "Review network servers…");
+}
 
 function modelRow(r, onUse) {
   const tags = [
     r.current ? "in use" : null,
     r.recommended ? "recommended" : null,
-    r.served_by ? `via ${r.served_by}` : null,
+    r.served_by ? "Receives chat, profile, tool and routine data" : null,
   ].filter(Boolean);
   const action = r.current ? h("button", { disabled: true }, "In use")
     : h("button", { onclick: onUse }, r.installed ? "Use" : `Download ${r.gb.toFixed(1)} GB`);
@@ -1286,10 +1468,11 @@ function modelRow(r, onUse) {
 
 async function renderModels() {
   const rows = await invoke("model_list");
+  const network = await networkButton(renderModels);
   $("#page-models header p").textContent = state.boot.lockdown
     ? (rows.length ? "Lockdown · installed Twyn models only." : "No installed models. Turn off Lockdown in Settings to download a model and engine.")
     : "Smallest first. Twyn marks the ones that fit this computer.";
-  $("#page-models .model-list").replaceChildren(...rows.map((r) => modelRow(r, async () => {
+  $("#page-models .model-list").replaceChildren(...(network ? [network] : []), ...rows.map((r) => modelRow(r, async () => {
     try {
       const selected = await checkCapacity(r);
       if (!selected) return;

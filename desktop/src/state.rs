@@ -23,6 +23,68 @@ use twyn::{
     store, tools, update,
 };
 
+const APPROVAL_LIMIT: Duration = Duration::from_secs(240);
+
+struct Approval<T> {
+    until: tokio::time::Instant,
+    reply: oneshot::Sender<T>,
+}
+
+impl<T> Approval<T> {
+    fn live(self) -> Option<oneshot::Sender<T>> {
+        (tokio::time::Instant::now() < self.until && !self.reply.is_closed()).then_some(self.reply)
+    }
+}
+
+#[cfg(test)]
+mod approval_tests {
+    use super::*;
+
+    #[test]
+    fn expired_or_disconnected_prompts_cannot_answer_a_new_request() {
+        let now = tokio::time::Instant::now();
+        let (old, mut expired) = oneshot::channel::<bool>();
+        let (new, mut current) = oneshot::channel::<bool>();
+        let mut prompts = HashMap::from([
+            (
+                1,
+                Approval {
+                    until: now,
+                    reply: old,
+                },
+            ),
+            (
+                2,
+                Approval {
+                    until: now + APPROVAL_LIMIT,
+                    reply: new,
+                },
+            ),
+        ]);
+        assert!(prompts.remove(&1).and_then(Approval::live).is_none());
+        assert_eq!(
+            expired.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        );
+        assert_eq!(current.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        prompts
+            .remove(&2)
+            .and_then(Approval::live)
+            .unwrap()
+            .send(false)
+            .unwrap();
+        assert_eq!(current.try_recv(), Ok(false));
+
+        let (reply, receiver) = oneshot::channel::<routines::Decision>();
+        drop(receiver);
+        let routine = Approval {
+            until: now + APPROVAL_LIMIT,
+            reply,
+        };
+        assert!(routine.live().is_none());
+    }
+}
+
 pub struct Twyn {
     locked: Mutex<bool>,
     pub http: reqwest::Client,
@@ -40,8 +102,8 @@ pub struct Twyn {
     pub desktop_thread: Mutex<Option<i64>>,
     /// Questions waiting for the user: one-shot approvals and
     /// proposed routines.
-    asks: Mutex<HashMap<u64, oneshot::Sender<bool>>>,
-    proposals: Mutex<HashMap<u64, (routines::Proposal, oneshot::Sender<bool>)>>,
+    asks: Mutex<HashMap<u64, Approval<bool>>>,
+    proposals: Mutex<HashMap<u64, (routines::Proposal, Approval<routines::Decision>)>>,
     pub release: Mutex<Option<update::Release>>,
     pub debug: Mutex<Debug>,
     /// When the chosen model's server was first found asleep (retried until it answers).
@@ -116,6 +178,7 @@ pub(crate) enum RunEvent {
         when: String,
         action: String,
         message: String,
+        preview: String,
     },
     /// Finished and saved.
     Done {
@@ -528,6 +591,7 @@ impl Twyn {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let opener = said.is_none();
         let custom = skill.is_some();
+        let run = twyn::activity::Run::new(saved_id, if chat == 0 { "hud" } else { "desktop" })?;
         let worker = {
             let (http, at, said) = (self.http.clone(), at.clone(), said.clone());
             tokio::spawn(async move {
@@ -538,7 +602,7 @@ impl Twyn {
                     }
                     Some(said) => {
                         let messages = local::context_with(&turns, said, &memory);
-                        local::agent(http, at, messages, &tx).await
+                        run.track(local::agent(http, at, messages, &tx)).await
                     }
                 };
                 let _ = tx.send(Update::Done(res));
@@ -560,8 +624,22 @@ impl Twyn {
             d.last = None;
             d.first_word_ms = None;
         }
+        // Each prompt gets a fresh deadline. Other updates never extend it.
+        let mut pending = None;
         let result = loop {
-            let Some(u) = rx.recv().await else {
+            let update = if let Some((id, until)) = pending {
+                match tokio::time::timeout_at(until, rx.recv()).await {
+                    Ok(u) => u,
+                    Err(_) => {
+                        self.expire_approval(id);
+                        pending = None;
+                        continue;
+                    }
+                }
+            } else {
+                rx.recv().await
+            };
+            let Some(u) = update else {
                 break Err(anyhow::anyhow!("The task stopped unexpectedly"));
             };
             match u {
@@ -611,7 +689,11 @@ impl Twyn {
                     ..
                 } => {
                     let id = self.id();
-                    hold(&self.asks).insert(id, reply);
+                    let until = tokio::time::Instant::now() + APPROVAL_LIMIT;
+                    if let Some((old, _)) = pending.replace((id, until)) {
+                        self.expire_approval(old);
+                    }
+                    hold(&self.asks).insert(id, Approval { until, reply });
                     emit(RunEvent::Ask {
                         id,
                         explanation,
@@ -626,8 +708,13 @@ impl Twyn {
                         when: p.when.clone(),
                         action: p.action.clone(),
                         message: p.message.clone(),
+                        preview: p.preview(),
                     };
-                    hold(&self.proposals).insert(id, (p, reply));
+                    let until = tokio::time::Instant::now() + APPROVAL_LIMIT;
+                    if let Some((old, _)) = pending.replace((id, until)) {
+                        self.expire_approval(old);
+                    }
+                    hold(&self.proposals).insert(id, (p, Approval { until, reply }));
                     emit(proposal);
                 }
                 Update::Log(l) => hold(&self.debug).log(l),
@@ -635,6 +722,9 @@ impl Twyn {
                 Update::Done(r) => break r,
             }
         };
+        if let Some((id, _)) = pending {
+            self.expire_approval(id);
+        }
         let _ = worker.await;
         if reply.trim().is_empty() {
             // A greeting that didn't come: the chat simply starts with the user.
@@ -666,6 +756,11 @@ impl Twyn {
                 store::add_hud_turn(&mut self.db(), saved_id, &said, &reply)?
             };
             notice_chat = c.id;
+            if saved_id.is_none()
+                && let Err(e) = run.bind_chat(&self.db(), c.id)
+            {
+                log_error(&e);
+            }
             store::compact(&self.db(), &c, at.clone());
             let _ = window.emit("hud_chat_saved", json!({"id":c.id,"memory":memory_written}));
             let text = local::without_trail(&reply);
@@ -709,19 +804,47 @@ impl Twyn {
         }
     }
 
+    /// A delayed click must never stop a newer turn or an independent HUD thread.
+    pub async fn stop_turn(&self, chat: i64, turn: u64) -> bool {
+        let task = {
+            let mut active = hold(&self.run);
+            if chat == 0
+                || !active
+                    .as_ref()
+                    .is_some_and(|(c, t, _)| (*c, *t) == (chat, turn))
+            {
+                return false;
+            }
+            let (_, _, task) = active.take().unwrap();
+            task.abort();
+            hold(&self.asks).clear();
+            hold(&self.proposals).clear();
+            task
+        };
+        // The owner drops the worker abort guard before we acknowledge Stop.
+        // A command already dispatched may still have effects; its receipt wins.
+        let _ = task.await;
+        true
+    }
+
     /// Stop the chat being answered.
     pub fn stop(&self) {
         let mut run = hold(&self.run);
         if let Some((_, _, t)) = run.take() {
             t.abort();
         }
-        // Questions nobody will answer now count as declined.
+        // Drop unanswered requests without inventing a user decision.
         hold(&self.asks).clear();
         hold(&self.proposals).clear();
     }
 
+    pub(crate) fn expire_approval(&self, id: u64) {
+        hold(&self.asks).remove(&id);
+        hold(&self.proposals).remove(&id);
+    }
+
     pub fn answer_ask(&self, id: u64, approve: bool) {
-        let Some(reply) = hold(&self.asks).remove(&id) else {
+        let Some(reply) = hold(&self.asks).remove(&id).and_then(Approval::live) else {
             return;
         };
         let _ = reply.send(approve);
@@ -729,12 +852,14 @@ impl Twyn {
 
     /// The user's answer to a proposed routine. Returns whether it was saved.
     pub fn answer_routine(&self, id: u64, approve: bool) -> Result<bool> {
-        let Some((p, reply)) = hold(&self.proposals).remove(&id) else {
-            return Ok(false);
+        let Some((p, approval)) = hold(&self.proposals).remove(&id) else {
+            bail!("Routine request expired. Check Settings → Routines before retrying.");
         };
-        let saved = routines::decide(&self.db(), &p, approve);
-        let _ = reply.send(*saved.as_ref().unwrap_or(&false));
-        saved
+        let db = self.db();
+        let reply = approval
+            .live()
+            .context("Routine request expired. Nothing saved.")?;
+        routines::decide(&db, &p, approve, reply)
     }
 
     /// Erase everything Twyn stored and start over as a new user.

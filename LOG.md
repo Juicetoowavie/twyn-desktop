@@ -42,3 +42,14 @@
 2026-12-21 13:22 | Twyn (desktop, local) | Removed preset-specific names from Worldpapers context while preserving relative object locations.
 2026-12-21 13:22 | Twyn (development, local) | Kept local tooling out of source control, shortened development notes and excluded the work log from Git archives.
 2026-12-21 13:36 | Twyn (research, local) | Compared Twyn, OpenClaw and Hermes agent workflows in local research notes, an interactive HTML map and a Markdown report; excluded those paths from staging.
+2026-12-21 14:11 | Twyn (activity, local) | Linked tool receipts to runs and chats, added desktop activity and unresolved filters, and distinguished interrupted approvals from user refusals.
+2026-12-21 14:11 | Twyn (desktop, local) | Scoped Stop to the active turn, preserved follow-up drafts and directed interrupted actions to the activity view.
+2026-12-21 14:11 | Twyn (history, local) | Added scoped Recent search and message navigation with stale-result checks, and clarified ability rules.
+2026-12-21 14:11 | Twyn (files, local) | Bound approvals to reviewed writes and required explicit review of blank writes.
+2026-12-21 14:14 | Twyn (files, local) | Staged and verified text before publication, checked destination revisions, and documented Unix and Windows limitations.
+2026-12-21 14:14 | Twyn (agent, local) | Checked measurements and action targets against results, guarded advice and lookups, and added isolated replay tests.
+2026-12-21 14:14 | Twyn (streaming, local) | Bounded generation, checked context and incomplete responses, and expired stale desktop, terminal and HUD approvals.
+2026-12-21 14:14 | Twyn (routines, local) | Distinguished unsuccessful saves from declines and added desktop routine timing, results, pause, resume and deletion.
+2026-12-21 14:14 | Twyn (privacy, local) | Added session review for network endpoints, serialized profile changes, guarded stale learning and restricted noninteractive access.
+2026-12-21 14:14 | Twyn (release, local) | Required matching native package checks before manual drafts, restricted artifact uploads, and tested streaming with isolated loopback discovery.
+2026-12-21 14:14 | Twyn (tests, local) | Isolated profile revisions, resolved temporary folder aliases and used realistic synthetic memory output for recovery tests.

@@ -44,18 +44,11 @@ impl Samples {
             if let Some(e) = engine.filter(|e| e.variant.eq_ignore_ascii_case("tabbyapi")) {
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 self.params = Some(rx);
-                let url = format!("{}/v1/model", e.url);
+                let url = e.url.clone();
                 let id = e.api_model.clone();
                 tokio::spawn(twyn::lockdown::online(async move {
-                    if let Ok(res) = reqwest::Client::new()
-                        .get(url)
-                        .timeout(Duration::from_secs(3))
-                        .send()
-                        .await
-                        && let Ok(v) = res.json::<serde_json::Value>().await
-                        && v["id"] == id
-                    {
-                        let _ = tx.send(v["parameters"].clone());
+                    if let Some(params) = twyn::servers::parameters(&url, &id).await {
+                        let _ = tx.send(params);
                     }
                 }));
             }
