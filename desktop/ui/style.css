@@ -347,6 +347,9 @@ main { position: relative; min-width: 0; min-height: 0; }
 .model-list { padding: 0 24px 40px; display: flex; flex-direction: column; gap: 8px; max-width: 820px; }
 .model-row { display: flex; align-items: center; gap: 14px; padding: 12px 16px; border-radius: 14px; border: 1px solid var(--line); background: rgba(255,255,255,0.02); }
 .model-row .what { flex: 1; min-width: 0; }
+.card.model-picker { width:min(760px,calc(100% - 40px)); max-height: min(86vh,calc(100vh - 32px)); overflow-y:auto; }
+.model-options { min-height: 90px; overflow-y:auto; scroll-padding:12px; padding: 2px 6px 16px 0; }
+.model-options .model-row + .model-row { margin-top: 8px; }
 .model-row .what b { font-weight: 400; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-row .what span { color: var(--dim); font-size: var(--s); }
 .model-row.current { border-color: var(--line-strong); background: rgba(255,255,255,0.05); }
@@ -358,6 +361,8 @@ main { position: relative; min-width: 0; min-height: 0; }
 .chat-head { align-items: center; }
 /* Drawn 1.6x larger than the body so its bloom has room; the extra spills over neighbours. */
 .twyn-glass {
+  -webkit-mask-image: radial-gradient(circle closest-side, #000 78%, transparent 100%);
+  mask-image: radial-gradient(circle closest-side, #000 78%, transparent 100%);
   width: calc(var(--body) * 1.6); margin: calc(var(--body) * -0.3); height: auto; aspect-ratio: 1;
   flex: none; cursor: grab; touch-action: none; position: relative; z-index: 2;
 }
@@ -423,7 +428,8 @@ main { position: relative; min-width: 0; min-height: 0; }
 .chat-item:hover .when { display: none; }
 .chat-item:hover .del { display: block; }
 .chat-item .del:hover { color: var(--bad); }
-.status { display: flex; gap: 8px; align-items: center; color: var(--dim); font-size: var(--s); margin: 10px 6px 0; }
+.status, .status:disabled { display: flex; gap: 8px; align-items: center; color: var(--dim); font-size: var(--s); margin: 10px 6px 0; border:0; padding:0; background:none; opacity:1; }
+.status.error:hover { color:var(--text); text-decoration:underline; }
 .status .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--dim); flex: none; }
 .status.ready .dot { background: var(--good); box-shadow: 0 0 8px var(--good); }
 .status.loading .dot { background: var(--ice); animation: aura 1.2s ease-in-out infinite; }

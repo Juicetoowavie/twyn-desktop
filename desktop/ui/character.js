@@ -206,7 +206,7 @@ const GLOW_ALPHA = {
       vec4 c = texture2D(tDiffuse, vUv);
       #endif
       // The glow fades out before the canvas edge, so no square ever shows.
-      float fade = smoothstep(.5, .3, length(vUv - .5));
+      float fade = 1. - smoothstep(.3, .5, length(vUv - .5));
       vec3 rgb = c.rgb * mix(fade, 1., c.a);
       gl_FragColor = vec4(rgb, max(c.a, max(rgb.r, max(rgb.g, rgb.b))));
     }`,

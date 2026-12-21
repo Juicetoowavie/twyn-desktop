@@ -307,19 +307,21 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
             y += 1;
         }
         y += if roomy { 2 } else { 1 };
-        track(
-            f,
-            r,
-            y,
-            "VRAM",
-            Some(100. * g.used / g.total),
-            format!("{:.1} / {:.1} GiB", g.used / 1024., g.total / 1024.),
-            VIOLET,
-        );
-        if roomy && let Some(free) = g.free {
-            row(f, r, y + 2, format!("{:.2} GiB free", free / 1024.), DIM);
+        if g.total > 0. {
+            track(
+                f,
+                r,
+                y,
+                "VRAM",
+                Some(100. * g.used / g.total),
+                format!("{:.1} / {:.1} GiB", g.used / 1024., g.total / 1024.),
+                VIOLET,
+            );
+            if roomy && let Some(free) = g.free {
+                row(f, r, y + 2, format!("{:.2} GiB free", free / 1024.), DIM);
+            }
+            y += gap;
         }
-        y += gap;
     } else if let Some(name) = app.hw.gpu.as_ref().and_then(|g| g.name.as_ref()) {
         row(f, r, y, fit(name, r.width as usize), DIM);
         y += gap;

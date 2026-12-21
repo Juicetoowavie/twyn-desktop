@@ -53,3 +53,8 @@
 2026-12-21 14:14 | Twyn (privacy, local) | Added session review for network endpoints, serialized profile changes, guarded stale learning and restricted noninteractive access.
 2026-12-21 14:14 | Twyn (release, local) | Required matching native package checks before manual drafts, restricted artifact uploads, and tested streaming with isolated loopback discovery.
 2026-12-21 14:14 | Twyn (tests, local) | Isolated profile revisions, resolved temporary folder aliases and used realistic synthetic memory output for recovery tests.
+2026-12-21 14:22 | Twyn (startup, local) | Showed early model errors after boot, made status details accessible, and connected explicit saved-server approval to retry.
+2026-12-21 14:22 | Twyn (agent, local) | Guarded current news requests in Lockdown, added macOS disk-column and offline news regressions, and clarified unavailable research pages.
+2026-12-21 14:22 | Twyn (desktop, local) | Kept failed requests separate from drafts, filtered hidden ability notes, adjusted the glass edge and made the model list scroll independently.
+2026-12-21 14:22 | Twyn (telemetry, local) | Added optional macOS device-wide GPU readings and kept them separate from app-level performance savings.
+2026-12-21 14:22 | Twyn (tests, local) | Exercised early startup failure, explicit reconnect consent and composer recovery with isolated UI fixtures.

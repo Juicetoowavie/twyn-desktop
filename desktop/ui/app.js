@@ -48,22 +48,34 @@ listen("ready", ({ payload }) => {
   showEngine();
   // A different model can mean a different body.
   if (!$("#app").hidden) invoke("look_now").then(showLook);
+  if (state.page === "models") renderModels();
   if (state.running) act("thinking", "thinking…");
 });
 listen("setup_error", ({ payload }) => {
   state.engine = { status: "error", stage: "", percent: null, error: payload };
   showEngine();
-  if (!$("#app").hidden) setupProblem(payload);
+  if (!$("#app").hidden) showSetupError();
 });
+
+let showingProblem = false;
+async function showSetupError() {
+  if (showingProblem || state.engine.status !== "error") return;
+  showingProblem = true;
+  try { await setupProblem(state.engine.error); }
+  finally { showingProblem = false; }
+}
+$(".status").onclick = showSetupError;
 
 function showEngine() {
   const e = state.engine;
   state.body?.engine(e);
   const status = $(".status");
   status.className = `status ${e.status}`;
+  status.disabled = e.status !== "error";
+  status.title = e.error || "";
   $(".status-text").textContent =
     e.status === "ready" ? "ready" :
-    e.status === "error" ? "couldn't start · Settings" :
+    e.status === "error" ? "Model offline · Details" :
     e.status === "asleep" ? "asleep" :
     e.status === "loading" ? `${e.stage.toLowerCase()}${e.percent != null ? ` ${e.percent}%` : "…"}` : "";
   // The body rests the way the engine really is, and its words say so.
@@ -232,9 +244,11 @@ $("#name-input").addEventListener("input", updateWake);
 $("#name-form").onsubmit = (e) => { e.preventDefault(); if (!$("#wake").disabled) wake(); };
 $("#wake").onclick = wake;
 $("#retry").onclick = async () => {
-  const current = await invoke("look_now");
-  const choice = await checkCapacity({ id: current.model });
-  if (choice) await invoke("use_model", { id: choice.id });
+  try {
+    const current = await invoke("look_now");
+    const choice = await checkCapacity({ id: current.model });
+    if (choice) await invoke("use_model", { id: choice.id });
+  } catch (e) { toast(String(e),7000); }
 };
 $("#back-to-choose").onclick = async () => { await invoke("cancel_setup"); showChoices(); };
 $("#manual").onclick = () => pickManually();
@@ -254,11 +268,11 @@ async function pickManually() {
   const network = await networkButton(() => { close(); return pickManually(); });
   const close = () => modal.remove();
   const modal = h("div", { class: "modal", onclick: (e) => e.target === modal && close() },
-    h("div", { class: "card glass", style: "width:min(760px,calc(100% - 40px));max-height:80vh;overflow-y:auto" },
+    h("div", { class: "card glass model-picker" },
       h("h2", {}, "All models"),
       h("p", { class: "dim" }, "Twyn's suggestions are tuned to this computer. A model that doesn't fit will be slow or won't start."),
       network,
-      rows.map((r) => modelRow(r, async () => { close(); await choose({ id: r.id, label: r.label }); })),
+      h("div", {class:"model-options"}, rows.map((r) => modelRow(r, async () => { close(); await choose({ id: r.id, label: r.label }); }))),
       h("div", { class: "row" }, h("button", { onclick: close }, "Back")),
     ));
   document.body.append(modal);
@@ -273,6 +287,8 @@ async function enterApp(greet) {
   const chats = await refreshChats();
   if (greet || !chats.length) await newChat();
   else await openChat(chats[0].id);
+  // Model setup can fail before boot() returns and the sidebar becomes visible.
+  showSetupError();
 }
 
 function applyPolicy(boot) {
@@ -426,7 +442,16 @@ function saveDraft() {
 function restoreMessage(text) {
   if (!text) return;
   const box = $("#message");
-  box.value = text + (box.value ? "\n\n" + box.value : "");
+  if (box.value) {
+    // A follow-up already belongs to the composer. Keep the failed request separate.
+    const copy = h("button", {onclick:async () => {
+      try { await navigator.clipboard.writeText(text); toast("Copied"); }
+      catch { toast("Select the message to copy it."); }
+    }}, "Copy");
+    $(".messages").append(h("div", {class:"note-line"}, "Unsent · your draft is unchanged", userMsg(text), copy));
+    return;
+  }
+  box.value = text;
   grow();
   saveDraft();
 }
@@ -837,7 +862,7 @@ listen("run", ({ payload }) => {
       dropLive();
       finishRun();
       if (!possibleEffect) restoreMessage(said);
-      $(".messages").append(h("p", { class: "note-line" }, event.message + (possibleEffect ? " Check Settings → Access → Tool activity before trying again." : said ? ". Your message is back in the box." : "")));
+      $(".messages").append(h("p", { class: "note-line" }, event.message + (possibleEffect ? " Check Settings → Access → Tool activity before trying again." : "")));
       break;
     }
   }
@@ -1093,6 +1118,7 @@ async function sampleUsage(ms) {
     cpu: mean(readings.map((r) => r.cpu)),
     memory: mean(readings.map((r) => r.memory_mb)),
     gpu: readings.every((r) => r.gpu != null) ? mean(readings.map((r) => r.gpu)) : null,
+    systemGpu: readings.every(r => r.system_gpu != null) ? mean(readings.map(r => r.system_gpu)) : null,
     webView: readings.every((r) => r.web_view),
   };
 }
@@ -1133,7 +1159,9 @@ function savingsText(full, lite) {
     ? `Saves about ${saved.join(" and ").replace(/ and (?=.* and )/, ", ")} right now.`
     : "Makes little difference on this computer right now.";
   text += ` With effects on, this window uses ${pct(full.cpu)} of your processor${full.gpu != null ? ` and ${pct(full.gpu)} of your graphics card` : ""}.`;
-  if (gpu == null) text += " Graphics card use can't be measured on this computer.";
+  if (full.systemGpu != null && lite.systemGpu != null) {
+    text += ` System-wide GPU load averaged ${pct(full.systemGpu)} with effects on and ${pct(lite.systemGpu)} in performance mode. These readings include other apps.`;
+  } else if (gpu == null) text += " No per-app GPU reading is available.";
   if (!full.webView || !lite.webView) text += " The window's drawing process wasn't found, so this counts the app alone.";
   return text;
 }
@@ -1427,6 +1455,18 @@ listen("routine_alert", ({ payload }) => {
   refreshOpenRoutines();
 });
 
+async function reviewServer(url, warning) {
+    const check = h("input", { type: "checkbox" });
+    const consent = h("label", { style: "overflow-wrap:anywhere" }, check, ` I trust ${url} with this data.`);
+    if (!await confirmDialog("Allow this network server?", warning, "Allow for this session", consent, () => check.checked)) return;
+    try {
+      await invoke("approve_server", { url });
+      if (!$("#app").hidden && state.engine.status === "error" &&
+          /^(tabbyapi|ollama|lmstudio):/i.test(state.boot.model)) await invoke("retry_setup");
+    }
+    catch (e) { toast(String(e), 7000); }
+}
+
 async function networkButton(refresh) {
   const { urls, warning } = await invoke("network_servers");
   if (!urls.length) return null;
@@ -1435,22 +1475,20 @@ async function networkButton(refresh) {
       "Saved and possible addresses. Choose one to review before Twyn connects.",
       urls.map((address) => [address, address]));
     if (!url) return;
-    const check = h("input", { type: "checkbox" });
-    const consent = h("label", { style: "overflow-wrap:anywhere" }, check, ` I trust ${url} with this data.`);
-    if (!await confirmDialog("Allow this network server?", warning, "Allow for this session", consent, () => check.checked)) return;
-    try { await invoke("approve_server", { url }); }
-    catch (e) { toast(String(e), 7000); }
+    await reviewServer(url, warning);
     await refresh();
   } }, "Review network servers…");
 }
 
 function modelRow(r, onUse) {
+  const offline = r.current && ["error", "asleep"].includes(state.engine.status);
   const tags = [
-    r.current ? "in use" : null,
+    r.current ? (offline ? "offline" : "selected") : null,
     r.recommended ? "recommended" : null,
     r.served_by ? "Receives chat, profile, tool and routine data" : null,
   ].filter(Boolean);
-  const action = r.current ? h("button", { disabled: true }, "In use")
+  const action = offline ? h("button", { onclick: () => $("#retry").click() }, "Retry")
+    : r.current ? h("button", { disabled: true }, awake() ? "In use" : "Selected")
     : h("button", { onclick: onUse }, r.installed ? "Use" : `Download ${r.gb.toFixed(1)} GB`);
   return h("div", { class: `model-row${r.current ? " current" : ""}${r.fits ? "" : " too-big"}` },
     h("div", { class: "what" },
@@ -1666,8 +1704,8 @@ function renderDebug(d) {
     const chart = h("canvas", { class: "trace", "aria-label": "Graphics card load" });
     parts.push(h("div", { class: "gauge" },
       h("div", { class: "line" }, h("span", { class: "k" }, "GPU"), h("b", {}, `${Math.round(g.load)}%`), h("span", { class: "v" }, g.name)),
-      chart), note(`${g.temp}  ·  ${g.power}`));
-    parts.push(gauge("VRAM", pct(g.used, g.total), `${fix(g.used / 1024)} / ${fix(g.total / 1024)} GiB`));
+      chart));
+    if (g.total > 0) parts.push(note(`${g.temp}  ·  ${g.power}`), gauge("VRAM", pct(g.used, g.total), `${fix(g.used / 1024)} / ${fix(g.total / 1024)} GiB`));
     if (g.free != null) parts.push(note(`${fix(g.free / 1024, 2)} GiB free`));
     requestAnimationFrame(() => trace(chart, traces.gpu));
   } else {

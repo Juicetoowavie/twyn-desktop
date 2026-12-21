@@ -2,6 +2,47 @@ const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const fs = require("node:fs");
 const context = {};
+// Exercise startup ordering, reconnect consent and the composer with isolated UI doubles.
+const app = fs.readFileSync(require.resolve("../ui/app.js"),"utf8");
+const abilities = fs.readFileSync(require.resolve("../ui/abilities.js"),"utf8");
+async function startup() {
+  const url = "https://fixture.invalid:5001";
+  const reason = `Review ${url}`;
+  const nodes = {"#app":{hidden:true},".status":{},"#message":{value:"follow-up"},".messages":{append:()=>{}}};
+  const events = {}, calls = [];
+  let consent = false;
+  const ui = {
+    state:{engine:{}, boot:{model:"tabbyapi:fixture"}},
+    listen:(name,fn)=>{events[name]=fn;}, $:name=>nodes[name],
+    h:()=>({}), userMsg:()=>({}), grow(){},saveDraft(){},
+    showEngine(){},applyPolicy(){},refreshChats:async()=>[],newChat:async()=>{},
+    invoke: async name=>{calls.push(name);return {urls:[url],saved:url,warning:"test"};},
+    choices:async (_,msg,options)=>{assert.equal(msg,reason);assert.equal(options[0][1],"review");return "review";},
+    confirmDialog:async()=>consent
+  };
+  const section=(start,end)=>app.slice(app.indexOf(start),app.indexOf(end,app.indexOf(start)));
+  vm.runInNewContext([
+    section('listen("setup_error"', "function showEngine()"),
+    section("async function enterApp(", "function applyPolicy("),
+    section("function restoreMessage(", "async function switchChat("),
+    section("async function reviewServer(", "async function networkButton("),
+    abilities.slice(abilities.indexOf("async function setupProblem("))
+  ].join("\n"),ui);
+  events.setup_error({payload:reason});
+  assert.deepEqual(calls,[]);
+  await ui.enterApp(false);
+  await new Promise(setImmediate);
+  assert.deepEqual(calls,["network_servers"]);
+  consent = true;
+  await nodes[".status"].onclick();
+  assert.deepEqual(calls.slice(-2),["approve_server","retry_setup"]);
+  ui.restoreMessage("old prompt");
+  assert.equal(nodes["#message"].value,"follow-up");
+  nodes["#message"].value="";
+  ui.restoreMessage("old prompt");
+  assert.equal(nodes["#message"].value,"old prompt");
+}
+startup().catch(e=>{console.error(e);process.exitCode=1;});
 vm.runInNewContext(fs.readFileSync(require.resolve("../ui/activity.js"), "utf8"), context);
 for (const mode of ["auto","unsafe"]) for (const verb of ["Ran","Starting"]) {
   const label = `${verb} without asking (${mode} mode): Run: df`;

@@ -78,7 +78,7 @@ async function renderAbilities() {
       s.enabled && h("button",{onclick:use},"Use"),
       h("button",{onclick:async()=>{if(await confirmDialog(`Remove ${s.name}?`,"The original file stays on your computer.","Remove"))changeSkill("remove",s.name);}},"Remove"));
   });
-  $("#abilities").replaceChildren(h("b",{},"Essentials"),
+  $("#abilities").replaceChildren(...[h("b",{},"Essentials"),
     h("p",{class:"note"},"Tap to switch off or restore Ask first. Hover to preview. The menus show what’s allowed now."),grid,
     !blocked.length && h("p",{class:"note"},auto
       ? "Automatic allows ordinary actions without approval. Ask first still applies where selected. New routines always need approval."
@@ -86,7 +86,7 @@ async function renderAbilities() {
     h("p",{class:"note"},blocked.length?"Lockdown pauses these tools and all routines. Your saved permissions are unchanged.":"Sensitive actions still ask. Memory controls new facts. Existing memories and schedules stay active."),
     !blocked.length && h("p",{class:"note"},"Terminal commands can also access files and the internet. Turn off Terminal to restrict those paths."),
     h("h3",{},"My skills"),h("p",{class:"note"},"Import a text-only SKILL.md. Review it, turn it on and choose Use. It gets only your request, without other tools."),custom,file,
-    h("button",{onclick:()=>file.click()},"＋ Add ability"));
+    h("button",{onclick:()=>file.click()},"＋ Add ability")].filter(Boolean));
 }
 
 // A single choice at a time. Keep the existing model until the user decides.
@@ -124,7 +124,13 @@ async function checkCapacity(model) {
 }
 
 async function setupProblem(reason) {
-  const pick=await choices("Your twyn couldn’t start",reason,[["Choose a model","models"],["Try again","retry"]]);
+  const info=await invoke("network_servers").catch(()=>null);
+  if(state.engine.status!=="error" || state.engine.error!==reason)return;
+  const options=[["Choose a model","models"],["Try again","retry"]];
+  if(info?.saved && info.urls.includes(info.saved) && reason.includes(info.saved))
+    options.unshift(["Review saved server…","review"]);
+  const pick=await choices("Your twyn couldn’t start",reason,options);
+  if(pick==="review")await reviewServer(info.saved,info.warning);
   if(pick==="models")openPage("models");
   if(pick==="retry")$("#retry").click();
 }

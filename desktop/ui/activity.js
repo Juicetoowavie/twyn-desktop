@@ -53,6 +53,10 @@ function showActivity(row, lines, running, host = "") {
   if (last.startsWith("› ")) title = "Action interrupted";
   if (errors.length) {
     title = errors.at(-1).startsWith("✗ Declined:") ? "Permission declined" : "Action needs attention";
+    if (errors.every(line => line.startsWith("✗ Failed: Opened "))) {
+      const pages = errors.length === 1 ? "1 page unavailable" : `${errors.length} pages unavailable`;
+      title = last.startsWith("✓ Research: ") ? `${last.slice(2)} · ${pages}` : pages;
+    }
     if (errors.at(-1).startsWith("! ")) title = errors.at(-1).slice(2);
   }
   if (active) title = host ? `Reading ${host}` : doing;

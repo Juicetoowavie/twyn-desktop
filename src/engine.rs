@@ -787,9 +787,9 @@ async fn wake(
             return Ok(started.elapsed().as_secs_f64());
         }
     }
-    if crate::servers::needs_review(app) {
+    if let Some(url) = crate::servers::saved_for_review(app) {
         anyhow::bail!(
-            "Review the saved {app} network address in Models before connecting. Noninteractive requests require a loopback or installed model."
+            "I couldn’t reach the selected model locally. The saved {app} server at {url} needs your approval for this session. Review it in Models or choose a local model."
         );
     }
     Err(crate::servers::Asleep(app).into())

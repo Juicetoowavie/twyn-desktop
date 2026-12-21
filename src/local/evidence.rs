@@ -570,6 +570,19 @@ mod tests {
     }
 
     #[test]
+    fn macos_df_available_is_not_size() {
+        let e = probe(
+            "df -h",
+            "Filesystem Size Used Avail Capacity iused ifree %iused Mounted on\n/dev/disk3s1s1 117Gi 15Gi 36Gi 30% 401k 375M 0% /",
+        );
+        replies(
+            &e,
+            &["Disk: 36Gi free."],
+            &["Disk: 117Gi free.", "You have 117Gi available."],
+        );
+    }
+
+    #[test]
     fn filesystem_columns_and_folder_scope() {
         let e = probe(
             "df -h /",

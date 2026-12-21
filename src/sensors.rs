@@ -2,7 +2,7 @@
 //! context the last request used.
 use std::time::Duration;
 
-/// The graphics card right now (NVIDIA cards, through nvidia-smi).
+/// Device-wide utilization. Apple unified memory has no dedicated VRAM total.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Gpu {
     pub name: String,
@@ -16,6 +16,31 @@ pub struct Gpu {
     pub power: String,
 }
 pub async fn gpu() -> Option<Gpu> {
+    if cfg!(target_os = "macos") {
+        let output = tokio::time::timeout(
+            Duration::from_secs(2),
+            tokio::process::Command::new("/usr/sbin/ioreg")
+                .args(["-r", "-c", "IOAccelerator", "-d", "1", "-l", "-w", "0"])
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let load = accelerator_load(&String::from_utf8_lossy(&output.stdout))?;
+        return Some(Gpu {
+            name: "macOS · system-wide".into(),
+            load,
+            used: 0.,
+            total: 0.,
+            free: None,
+            temp: "—".into(),
+            power: "—".into(),
+        });
+    }
     let mut cmd = tokio::process::Command::new("nvidia-smi");
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
@@ -45,6 +70,33 @@ pub async fn gpu() -> Option<Gpu> {
         temp: unit(temp, "°C"),
         power: unit(power, "W"),
     })
+}
+
+fn accelerator_load(text: &str) -> Option<f32> {
+    let mut values = text.lines().filter_map(|line| {
+        let stats = line.split_once("\"PerformanceStatistics\"")?.1;
+        let field = stats
+            .split_once("\"Device Utilization %\"")?
+            .1
+            .trim_start()
+            .strip_prefix('=')?
+            .trim_start();
+        let value = field.split([',', '}']).next()?.trim().parse::<f32>().ok()?;
+        (0.0..=100.).contains(&value).then_some(value)
+    });
+    let value = values.next()?;
+    // Multiple adapters cannot be attributed to one device.
+    values.next().is_none().then_some(value)
+}
+
+#[test]
+fn macos_load_requires_an_unambiguous_device_counter() {
+    let row =
+        r#""PerformanceStatistics" = {"Renderer Utilization %"=91,"Device Utilization %"=23}"#;
+    assert_eq!(accelerator_load(row), Some(23.));
+    assert_eq!(accelerator_load(&row.replace("23", "130")), None);
+    assert_eq!(accelerator_load(&format!("{row}\n{row}")), None);
+    assert_eq!(accelerator_load("\"Device Utilization %\"=20"), None);
 }
 
 /// Tokens of context the last request used, from the engine's numbers.

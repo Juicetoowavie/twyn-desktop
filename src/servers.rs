@@ -180,12 +180,17 @@ pub fn known_for(app: &str) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn needs_review(app: &str) -> bool {
+pub fn saved_for_review(app: &str) -> Option<String> {
+    if crate::lockdown::enabled() {
+        return None;
+    }
     KNOWN
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .any(|(url, a)| a == app && origin(url).is_some_and(|s| !allowed(&s)))
+        .filter(|(_, a)| a == app)
+        .filter_map(|(url, _)| origin(url))
+        .find(|s| !allowed(s))
 }
 
 /// The app behind a served model's id ("tabbyapi:…" → TabbyAPI), if it is one.

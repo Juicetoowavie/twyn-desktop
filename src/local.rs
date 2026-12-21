@@ -1240,6 +1240,32 @@ fn explicit_lookup(t: &str) -> bool {
         || (request.starts_with("look ") && request.trim_end_matches(['?', '.']).ends_with(" up"))
 }
 
+fn current_news(t: &str) -> bool {
+    let words: Vec<_> = t
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let has = |s| words.contains(&s);
+    (has("news") || has("headlines") || (has("latest") && (has("updates") || has("developments"))))
+        && ![
+            "my",
+            "file",
+            "folder",
+            "draft",
+            "write",
+            "fictional",
+            "pretend",
+            "translate",
+            "summarize",
+            "rewrite",
+            "saved",
+        ]
+        .iter()
+        .any(|w| has(w))
+        && !t.contains("good news")
+        && !t.contains("bad news")
+}
+
 fn wants_lookup(asked: &str) -> bool {
     let t = intent_text(asked);
     if explicit_lookup(&t) || tools::domain_in(asked).is_some() {
@@ -2339,9 +2365,14 @@ pub async fn agent(
     let url = asked
         .split_whitespace()
         .find(|w| w.starts_with("https://") || w.starts_with("http://"));
+    let news = current_news(&lower);
+    if news && (crate::lockdown::enabled() || !crate::abilities::enabled("web_search")) {
+        return no_source(tx, "Web search is disabled.");
+    }
     let must_look = explicit_search
         || (!text_only
-            && (url.is_some()
+            && (news
+                || url.is_some()
                 || (wants_lookup(&asked) && (!discussed(&messages, &asked) || repeat_deep))));
     let probe = if text_only || must_look {
         None

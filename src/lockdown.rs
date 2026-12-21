@@ -174,6 +174,28 @@ mod tests {
         assert!(output.contains("Lockdown"));
         assert!(!home.join("blocked.txt").exists());
         assert!(servers::detect(&http).await.is_empty());
+        // Never ask the model to invent current news from an earlier discussion.
+        for prompt in [
+            "Latest Mars rover news with citations",
+            "What's the latest news on the Mars rover?",
+        ] {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let at = engine::Server::external(
+                "http://127.0.0.1:0",
+                "chat",
+                "ollama:chat",
+                "Ollama",
+                4096,
+            )
+            .endpoint();
+            let history = local::context(&[(prompt.into(), "Earlier news [5]".into())], prompt);
+            local::agent(http.clone(), at, history, &tx).await?;
+            assert!(matches!(rx.try_recv(), Ok(local::Update::Clear)));
+            assert!(
+                matches!(rx.try_recv(),Ok(local::Update::Text(t)) if t.contains("disabled") && !t.contains('['))
+            );
+            assert!(rx.try_recv().is_err());
+        }
         for url in ["http://127.0.0.1:0", "http://192.0.2.1:0"] {
             let at =
                 engine::Server::external(url, "chat", "ollama:chat", "Ollama", 4096).endpoint();

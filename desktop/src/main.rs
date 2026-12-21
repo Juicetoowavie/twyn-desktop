@@ -204,8 +204,9 @@ fn use_model(
 }
 
 #[tauri::command]
-fn network_servers() -> serde_json::Value {
-    serde_json::json!({"urls": servers::pending(), "warning": servers::DISCLOSURE})
+fn network_servers(t: State<'_, Arc<Twyn>>) -> serde_json::Value {
+    let saved = servers::app_of(&t.model()).and_then(servers::saved_for_review);
+    serde_json::json!({"urls": servers::pending(), "warning": servers::DISCLOSURE,"saved":saved})
 }
 
 #[tauri::command]
@@ -667,7 +668,11 @@ async fn debug_snapshot(
 #[tauri::command]
 async fn app_usage(meter: State<'_, std::sync::Mutex<usage::Meter>>) -> Res<usage::Usage> {
     let (pids, mut now) = meter.lock().unwrap_or_else(|e| e.into_inner()).sample();
-    now.gpu = usage::gpu(&pids).await;
+    if cfg!(target_os = "macos") {
+        now.system_gpu = twyn::sensors::gpu().await.map(|g| g.load);
+    } else {
+        now.gpu = usage::gpu(&pids).await;
+    }
     Ok(now)
 }
 
