@@ -393,6 +393,7 @@ async function deleteChat(id, title) {
 /** Keep the chat identity and glass body in sync. */
 function showLook(look) {
   if (typeof look.auto_mode === "boolean") $("#auto-mark").hidden = !look.auto_mode;
+  if (look.permission_mode) $("#auto-mark").textContent = look.permission_mode;
   $(".twyn-name").textContent = look.name || "Twyn";
   $(".twyn-name-side").textContent = look.name || "";
   const key = `${look.shape} ${look.color}`;
@@ -596,6 +597,17 @@ listen("memory_saved", ({payload}) => {
   if (state.chat?.id !== payload.chat || state.page !== "chat") return;
   state.body?.strike();
   showMemoryNote();
+});
+
+listen("hud_activity", ({payload:kind}) => {
+  if (state.running) return;
+  state.body?.busy(kind !== "idle");
+  if (kind === "idle") resting();
+  else if (kind === "speaking") { state.body?.speak(); act("idle",""); }
+  else if (kind === "waiting") act("waiting","waiting for you");
+  else if (kind === "thinking" || kind === "waking") restingHud();
+  else act(...toolActivity({tool:kind}));
+  function restingHud() { if (awake()) act("thinking","thinking…"); else resting(); }
 });
 
 listen("hud_chat_saved", async ({payload:{id,memory}}) => {
@@ -953,15 +965,18 @@ function settingRow(title, what, ...controls) {
   return h("div", { class: "row-set" }, h("div", { class: "what" }, h("b", {}, title), what ? h("span", {}, what) : null), ...controls);
 }
 
-async function setAutoMode(model, on) {
+async function setAutoMode(model, mode) {
+  const on = mode !== "safe", unsafe = mode === "unsafe";
   if (on) {
     const check = h("input", { type: "checkbox" });
-    const consent = h("label", { class: "auto-consent" }, check, "I understand it can change or delete things without asking.");
+    const consent = h("label", { class: "auto-consent" }, check, unsafe ? "I accept that Twyn can permanently delete files without asking." : "I understand Twyn can change or overwrite files without asking.");
     const warning = await invoke("auto_warning", { model });
-    if (!await confirmDialog("Turn on auto mode?", warning, "Turn on", consent, () => check.checked)) return;
+    if (!await confirmDialog(unsafe ? "Turn on Unsafe?" : "Turn on Auto?", warning, "Turn on", consent, () => check.checked)) return false;
   }
-  await invoke("set_auto_mode", { model, on });
+  await invoke("set_auto_mode", { model, mode });
   $("#auto-mark").hidden = !on;
+  $("#auto-mark").textContent = mode;
+  return true;
 }
 
 async function renderSettings() {
@@ -984,17 +999,13 @@ async function renderSettings() {
     auto.setAttribute("aria-checked", String(on));
   };
   const updateText = h("span", {}, updateStatus());
-  const mode = h("button", { class: "switch", role: "switch", "aria-label": "Auto mode" });
-  function syncMode() {
-    mode.classList.toggle("on", !$("#auto-mark").hidden);
-    mode.setAttribute("aria-checked", String(!$("#auto-mark").hidden));
-  }
-  syncMode();
-  mode.onclick = async () => {
+  const mode = h("select", {"aria-label":"Permissions"}, ...["Safe","Auto","Unsafe"].map(label=>h("option",{value:label.toLowerCase()},label)));
+  mode.value=s.permission_mode;
+  mode.onchange = async () => {
     mode.disabled = true;
-    try { await setAutoMode(s.model, $("#auto-mark").hidden); syncMode(); }
+    try { if(await setAutoMode(s.model, mode.value)) s.permission_mode=mode.value; }
     catch (e) { toast(String(e)); }
-    finally { mode.disabled = false; mode.focus(); }
+    finally { mode.value=s.permission_mode; mode.disabled = false; mode.focus(); }
   };
   const updateBtn = h("button", { onclick: () => updateAction(updateText, updateBtn) }, state.update?.installable ? "Install" : "Check now");
   mode.disabled = auto.disabled = updateBtn.disabled = locked;
@@ -1029,7 +1040,7 @@ async function renderSettings() {
     settingRow("Abilities", "Choose which tools your twyn can use.", h("button",{onclick:()=>openDrawer("abilities")},"Manage")),
     settingRow("Web research",depthText,depth),
     settingRow("Model", s.model_label || "Choose an installed model", h("button", { onclick: () => openPage("models") }, "Change")),
-    settingRow("Auto mode", "Runs common commands and saves files without asking. Still asks for administrator access and sensitive actions.", mode),
+    settingRow("Permissions", "Safe asks before commands and writes. Auto runs supported commands and saves files. Unsafe also allows single-file deletion on Unix. Private data, administrator actions, complex commands and Ask rules still require approval.", mode),
     settingRow("Me", "Your name, interests, and what your twyns know about you", h("button", { onclick: () => openPage("me") }, "Open")),
     settingRow("This computer", s.hardware),
     h("h3", {}, "Sound"),
@@ -1169,7 +1180,7 @@ async function renderModels() {
       state.boot.model = selected.id;
       if (confirmAuto) {
         $("#auto-mark").hidden = true;
-        await setAutoMode(selected.id, true);
+        await setAutoMode(selected.id, "auto");
       }
       toast(selected.installed ? `Switching to ${selected.label}` : `Downloading ${selected.label}. You can keep chatting once it's ready.`);
       renderModels();

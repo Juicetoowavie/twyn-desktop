@@ -83,6 +83,96 @@ fn active() -> Option<String> {
     Some(key.into())
 }
 
+pub fn surroundings(hud: bool) -> String {
+    let surface = if hud {
+        "Worldpapers desktop HUD"
+    } else {
+        "Twyn desktop app"
+    };
+    let mut result = format!(
+        " Current interface: {surface}. Desktop: Recent chats on the left, Abilities and Debug on the right, Settings for models and Lockdown. The HUD supports inline approval; admin requests require desktop review."
+    );
+    if !twyn::lockdown::enabled() {
+        #[cfg(target_os = "linux")]
+        if let Some(settings) = cinnamon()
+            && settings
+                .strv("enabled-desklets")
+                .iter()
+                .any(|r| r.starts_with("twyn@worldpapers:"))
+            && let Some(key) = active()
+        {
+            let folder = glib::home_dir()
+                .join(".local/share/worldpaper/presets")
+                .join(&key);
+            let read = |p: &str| -> Value {
+                let file = folder.join(p);
+                if file.is_symlink()
+                    || !file.is_file()
+                    || file.metadata().is_ok_and(|m| m.len() > 512_000)
+                {
+                    return Value::Null;
+                }
+                std::fs::read(file)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice(&b).ok())
+                    .unwrap_or_default()
+            };
+            let pos = read("positions/twyn@worldpapers.json");
+            let world = if key == "001-vitali-truck" {
+                "Vitali Truck"
+            } else {
+                "custom world"
+            };
+            result.push_str(&format!(" Your glass companion is enabled in Worldpapers ({world}). Saved object locations relative to you, not live vision:"));
+            if let Some(items) = read("layout.json")["items"].as_object() {
+                for (key, item) in items.iter().take(24) {
+                    if item["visible"] == false
+                        || !key
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                    {
+                        continue;
+                    }
+                    let kind = match item["template"].as_str().unwrap_or("") {
+                        "memo" => "sticky note",
+                        "instant" => "photo",
+                        "note" => "Algorithm note",
+                        "crate" => "Metal crate",
+                        "led" => "clock",
+                        "switch" => "button",
+                        "wood" => "shortcut",
+                        k @ ("radio" | "ball" | "speaker" | "globe" | "mailbox") => k,
+                        _ => continue,
+                    };
+                    let saved = read(&format!("positions/{key}.json"));
+                    let at = if saved.is_null() {
+                        &item["placement"]
+                    } else {
+                        &saved
+                    };
+                    let at = if at.is_object() {
+                        if at["open"] == true {
+                            &at["desk"]
+                        } else {
+                            &at["pin"]
+                        }
+                    } else {
+                        at
+                    };
+                    let side = match at[0].as_f64().zip(pos[0].as_f64()) {
+                        Some((x, px)) if x < px - 80. => "left",
+                        Some((x, px)) if x > px + 80. => "right",
+                        Some(_) => "center",
+                        None => "position unknown",
+                    };
+                    result.push_str(&format!(" {kind} ({side});"));
+                }
+            }
+        }
+    }
+    result
+}
+
 #[tauri::command]
 pub fn scene() -> Value {
     let preview = cfg!(debug_assertions) && std::env::var_os("TWYN_PREVIEW").is_some();
@@ -190,6 +280,11 @@ pub fn open_worldpapers() -> Res<()> {
 
 #[cfg(target_os = "linux")]
 pub fn animate(tool: twyn::tools::ToolKind) {
+    notify("Activity", json!(tool).as_str().unwrap_or("other"));
+}
+
+#[cfg(target_os = "linux")]
+fn notify(name: &str, value: &str) {
     use glib::variant::ToVariant;
     if twyn::lockdown::enabled()
         || !cinnamon().is_some_and(|s| {
@@ -201,15 +296,104 @@ pub fn animate(tool: twyn::tools::ToolKind) {
         return;
     }
     if let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
-        // Mirror only the type of activity, never chat text, filenames or arguments.
         let _ = bus.emit_signal(
             Some("org.Cinnamon"),
             "/chat/twyn/Worldpapers",
             "chat.twyn.Worldpapers",
-            "Activity",
-            Some(&(json!(tool).as_str().unwrap_or("other"),).to_variant()),
+            name,
+            Some(&(value,).to_variant()),
         );
     }
+}
+
+#[cfg(target_os = "linux")]
+pub fn changed(id: i64) {
+    notify("ChatChanged", &id.to_string());
+}
+
+#[cfg(target_os = "linux")]
+pub struct Activity<'a> {
+    window: &'a tauri::AppHandle,
+    hud: bool,
+    last: std::sync::Mutex<String>,
+}
+
+#[cfg(target_os = "linux")]
+impl<'a> Activity<'a> {
+    pub fn new(window: &'a tauri::AppHandle, hud: bool) -> Self {
+        let activity = Self {
+            window,
+            hud,
+            last: Default::default(),
+        };
+        activity.set("thinking");
+        activity
+    }
+    fn set(&self, kind: &str) {
+        use tauri::Emitter;
+        let mut last = self.last.lock().unwrap();
+        if *last == kind {
+            return;
+        }
+        *last = kind.into();
+        if self.hud {
+            let _ = self.window.emit("hud_activity", kind);
+        } else {
+            notify("State", kind);
+        }
+    }
+    pub fn event(&self, event: &crate::state::RunEvent) {
+        use crate::state::RunEvent::*;
+        match event {
+            Reply { text } if !text.trim().is_empty() => self.set("speaking"),
+            Ask { .. } | Routine { .. } => self.set("waiting"),
+            Tool {
+                tool,
+                phase: twyn::local::Phase::Start,
+                ..
+            } => self.set(json!(tool).as_str().unwrap_or("thinking")),
+            Tool { .. } | Clear => self.set("thinking"),
+            Waiting => self.set("waking"),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Activity<'_> {
+    fn drop(&mut self) {
+        self.set("idle");
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn history(t: &crate::Twyn, requested: &str) -> anyhow::Result<Value> {
+    use twyn::store;
+    let db = t.db();
+    let desktop = *t.desktop_thread.lock().unwrap();
+    let id = match requested {
+        "desktop" => desktop,
+        "hud" => None,
+        _ => requested
+            .parse::<i64>()
+            .ok()
+            .filter(|id| Some(*id) == desktop),
+    };
+    let saved = id.or(store::hud_chat_id(&db)?);
+    let mut turns = Vec::new();
+    if let Some(saved) = saved {
+        for (q, a) in store::turns(&db, saved)?.into_iter().rev().take(3) {
+            let text = twyn::local::without_trail(&a);
+            turns.push((
+                q.chars().take(4096).collect::<String>(),
+                text.chars().take(9000).collect::<String>(),
+            ));
+        }
+        turns.reverse();
+    }
+    Ok(
+        json!({"thread":id.unwrap_or_default().to_string(),"desktop":desktop.is_some(),"turns":turns}),
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -317,7 +501,7 @@ pub fn connect(t: std::sync::Arc<crate::Twyn>, app: tauri::AppHandle) {
                 });
                 return;
             }
-            if signal != "Ask"
+            if !matches!(signal, "Ask" | "AskChat" | "History")
                 || id.is_empty()
                 || question.trim().is_empty()
                 || question.len() > 4096
@@ -331,6 +515,34 @@ pub fn connect(t: std::sync::Arc<crate::Twyn>, app: tauri::AppHandle) {
             {
                 return;
             }
+            if signal == "History" {
+                if let Ok(data) = history(&t, &question) {
+                    let _ = bus.emit_signal(
+                        Some(from),
+                        PATH,
+                        BUS,
+                        "History",
+                        Some(&(id, data.to_string()).to_variant()),
+                    );
+                }
+                return;
+            }
+            let thread = if signal == "AskChat" {
+                let selected = id.split_once(':').and_then(|(s, _)| s.parse::<i64>().ok());
+                if selected.is_none() || selected != *t.desktop_thread.lock().unwrap() {
+                    let _ = bus.emit_signal(
+                        Some(from),
+                        PATH,
+                        BUS,
+                        "Answer",
+                        Some(&(id, "This chat changed. Reopen the HUD to continue.").to_variant()),
+                    );
+                    return;
+                }
+                selected
+            } else {
+                None
+            };
             let (bus, from, t, app) = (bus.clone(), from.to_owned(), t.clone(), app.clone());
             tauri::async_runtime::spawn(async move {
                 let send = |signal: &str, message: &str| {
@@ -349,7 +561,7 @@ pub fn connect(t: std::sync::Arc<crate::Twyn>, app: tauri::AppHandle) {
                 if !guard.0.is_empty() {
                     return send("Answer", "I'm still answering. Try again in a moment.");
                 }
-                let mut events = match t.send_hud(&app, question) {
+                let mut events = match t.send_hud(&app, question, thread) {
                     Ok(rx) => rx,
                     Err(e) => return send("Answer", &e.to_string()),
                 };

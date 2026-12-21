@@ -102,7 +102,10 @@ pub fn is_tool(name: &str) -> bool {
 
 mod permissions;
 pub(crate) use permissions::automatic;
-pub use permissions::{Explained, Risk, auto, auto_warning, explain, load_auto, save_auto};
+pub use permissions::{
+    Explained, Risk, auto, auto_warning, explain, load_auto, permission_mode, save_auto,
+    save_permission_mode,
+};
 
 /// Default approval policy, before applying any explicit auto-mode exceptions.
 pub fn needs_approval(name: &str, args: &Value, read_files: bool) -> bool {

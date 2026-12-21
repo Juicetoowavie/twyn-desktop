@@ -44,6 +44,7 @@ struct Boot {
     chats: Vec<ChatItem>,
     auto_update: bool,
     auto_mode: bool,
+    permission_mode: &'static str,
     /// A computer without a graphics card for AI and little memory: lighter visuals suit it.
     modest: bool,
 }
@@ -139,6 +140,7 @@ async fn boot(app: AppHandle, t: State<'_, Arc<Twyn>>, lock: State<'_, Lock>) ->
         chats: chat_items(&t)?,
         auto_update,
         auto_mode: !locked && twyn::tools::auto(),
+        permission_mode: twyn::tools::permission_mode(),
         modest: !twyn::engine::uses_gpu(&t.hw) && t.hw.ram_gb <= 8.0,
     })
 }
@@ -356,7 +358,20 @@ fn greet(app: AppHandle, t: State<'_, Arc<Twyn>>, chat: i64, turn: u64) -> Res<(
 
 #[tauri::command]
 fn delete_chat(t: State<'_, Arc<Twyn>>, id: i64) -> Res<()> {
-    store::delete_chat(&t.db(), id).map_err(text)
+    if t.running() {
+        return Err("Stop the current reply before deleting a chat.".into());
+    }
+    let db = t.db();
+    store::delete_chat(&db, id).map_err(text)?;
+    #[cfg(target_os = "linux")]
+    {
+        let mut desktop = t.desktop_thread.lock().unwrap();
+        if *desktop == Some(id) {
+            *desktop = None;
+        }
+        companion::changed(-1);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -396,6 +411,7 @@ fn save_me(content: String) -> Res<()> {
 
 #[derive(Serialize)]
 struct Settings {
+    permission_mode: &'static str,
     research: twyn::research::Depth,
     lockdown: bool,
     name: Option<String>,
@@ -411,6 +427,11 @@ struct Settings {
 fn settings(t: State<'_, Arc<Twyn>>) -> Settings {
     let model = t.model();
     Settings {
+        permission_mode: if lockdown::enabled() {
+            "safe"
+        } else {
+            twyn::tools::permission_mode()
+        },
         research: twyn::research::current(),
         lockdown: lockdown::enabled(),
         name: t.name(),
@@ -478,12 +499,12 @@ fn auto_warning(model: String) -> &'static str {
 }
 
 #[tauri::command]
-fn set_auto_mode(t: State<'_, Arc<Twyn>>, model: String, on: bool) -> Res<()> {
+fn set_auto_mode(t: State<'_, Arc<Twyn>>, model: String, mode: String) -> Res<()> {
     lockdown::require_online().map_err(text)?;
     if model != t.model() || model.is_empty() {
         return Err("Choose a model first.".into());
     }
-    twyn::tools::save_auto(&t.db(), &model, on).map_err(text)
+    twyn::tools::save_permission_mode(&t.db(), &model, &mode).map_err(text)
 }
 
 #[tauri::command]

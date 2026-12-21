@@ -109,7 +109,7 @@ pub async fn ask(args: &[String]) -> Result<()> {
     // folded into a running summary.
     let mut memory = local::Memory {
         context: at.context,
-        summary: String::new(),
+        ..Default::default()
     };
     let mut covered = 0;
     for q in questions.into_iter().filter(|q| !q.trim().is_empty()) {

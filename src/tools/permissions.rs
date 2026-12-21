@@ -3,7 +3,7 @@ use crate::{models, store};
 use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::Value;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -173,24 +173,47 @@ fn describe(cmd: &str) -> (String, Risk) {
     (lines.join(" · "), risk)
 }
 
-static AUTO: AtomicBool = AtomicBool::new(false);
+static AUTO: AtomicU8 = AtomicU8::new(0);
+pub fn permission_mode() -> &'static str {
+    match AUTO.load(Ordering::Relaxed) {
+        1 => "auto",
+        2 => "unsafe",
+        _ => "safe",
+    }
+}
 pub fn auto() -> bool {
-    AUTO.load(Ordering::Relaxed)
+    AUTO.load(Ordering::Relaxed) > 0
 }
 
 pub fn load_auto(db: &Connection, model: &str) {
     AUTO.store(
-        !model.is_empty()
-            && store::get(db, "auto_approve").as_deref() == Some("1")
-            && store::get(db, "auto_model").as_deref() == Some(model),
+        if !model.is_empty() && store::get(db, "auto_model").as_deref() == Some(model) {
+            match store::get(db, "auto_approve").as_deref() {
+                Some("1") => 1,
+                Some("2") => 2,
+                _ => 0,
+            }
+        } else {
+            0
+        },
         Ordering::Relaxed,
     );
 }
 
 pub fn save_auto(db: &Connection, model: &str, on: bool) -> anyhow::Result<()> {
+    save_permission_mode(db, model, if on { "auto" } else { "safe" })
+}
+
+pub fn save_permission_mode(db: &Connection, model: &str, mode: &str) -> anyhow::Result<()> {
+    let value = match mode {
+        "safe" => "0",
+        "auto" => "1",
+        "unsafe" => "2",
+        _ => anyhow::bail!("Unknown permission mode"),
+    };
     let tx = db.unchecked_transaction()?;
     store::set(&tx, "auto_model", model)?;
-    store::set(&tx, "auto_approve", if on { "1" } else { "0" })?;
+    store::set(&tx, "auto_approve", value)?;
     tx.commit()?;
     load_auto(db, model);
     Ok(())
@@ -233,9 +256,28 @@ pub fn auto_warning(model: &str) -> &'static str {
 pub(crate) fn automatic(name: &str, args: &Value) -> bool {
     match name {
         "write_file" => ordinary_path(arg(args, "path")),
-        "run_command" => simple_command(arg(args, "command")),
+        "run_command" => {
+            simple_command(arg(args, "command"))
+                || (permission_mode() == "unsafe" && single_delete(arg(args, "command")))
+        }
         _ => false,
     }
+}
+
+// Never treat recursive removal, options, expansion or shell expressions as a single file.
+fn single_delete(cmd: &str) -> bool {
+    if !cfg!(unix)
+        || !cmd
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" ./_-".contains(&b))
+    {
+        return false;
+    }
+    let words = cmd.split_ascii_whitespace().collect::<Vec<_>>();
+    let ["rm" | "unlink" | "rmdir", path] = words.as_slice() else {
+        return false;
+    };
+    !path.starts_with('-') && !matches!(*path, "/" | "." | "..") && ordinary_path(path)
 }
 
 fn ordinary_path(name: &str) -> bool {
@@ -275,8 +317,8 @@ fn simple_command(cmd: &str) -> bool {
         return false;
     }
     match program {
-        "df" | "free" | "uptime" | "uname" | "sw_vers" | "ls" | "Get-PSDrive" | "Get-Volume"
-        | "Get-ComputerInfo" | "Get-Process" => true,
+        "df" | "free" | "uptime" | "uname" | "sw_vers" | "ls" | "pwd" | "whoami" | "id" | "du"
+        | "lsblk" | "Get-PSDrive" | "Get-Volume" | "Get-ComputerInfo" | "Get-Process" => true,
         "hostname" => matches!(words.collect::<Vec<_>>().as_slice(), [] | ["-I"]),
         "mkdir" | "touch" | "cp" | "mv" => {
             words.clone().next().is_some()
@@ -314,6 +356,18 @@ mod tests {
     }
     #[test]
     fn auto_boundaries() {
+        assert_eq!(single_delete("rm example.txt"), cfg!(unix));
+        for cmd in [
+            "rm -rf folder",
+            "rm ~/.ssh/key",
+            "rm *.txt",
+            "rm .env",
+            "rm a; rm b",
+            "rm /",
+            "rm ../a",
+        ] {
+            assert!(!single_delete(cmd));
+        }
         assert!(simple_command("df -h /"));
         for c in [
             "sudo df",

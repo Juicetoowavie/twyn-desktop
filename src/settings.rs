@@ -65,7 +65,7 @@ pub enum Action {
     Research(bool),
     Replay,
     Lockdown(bool),
-    AutoMode(bool),
+    AutoMode(&'static str),
     None,
     Home,
     Models,
@@ -118,7 +118,11 @@ pub fn key(s: &mut State, model: &str, code: K) -> Action {
             K::Char(' ') => s.auto_check = Some(!checked),
             K::Enter if checked => {
                 s.auto_check = None;
-                return Action::AutoMode(true);
+                return Action::AutoMode(if crate::tools::auto() {
+                    "unsafe"
+                } else {
+                    "auto"
+                });
             }
             _ => (),
         }
@@ -197,6 +201,9 @@ pub fn key(s: &mut State, model: &str, code: K) -> Action {
     };
     match code {
         K::Esc => Action::Home,
+        K::Char('s' | 'S') if row == Row::AutoMode && !twyn::lockdown::enabled() => {
+            Action::AutoMode("safe")
+        }
         K::Up => {
             s.selected = s.selected.saturating_sub(1);
             Action::None
@@ -226,7 +233,9 @@ pub fn key(s: &mut State, model: &str, code: K) -> Action {
                 Action::None
             }
             Row::Model => Action::Models,
-            Row::AutoMode if crate::tools::auto() => Action::AutoMode(false),
+            Row::AutoMode if crate::tools::permission_mode() == "unsafe" => {
+                Action::AutoMode("safe")
+            }
             Row::AutoMode => {
                 s.auto_check = Some(false);
                 Action::None
@@ -285,10 +294,10 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
                 None => name.clone(),
             },
             Row::Model => model_label.clone(),
-            Row::AutoMode => if crate::tools::auto() {
-                "on · can change files without asking"
-            } else {
-                "off"
+            Row::AutoMode => match crate::tools::permission_mode() {
+                "unsafe" => "Unsafe · Enter for Safe",
+                "auto" => "Auto · Enter for Unsafe, S for Safe",
+                _ => "Safe · Enter for Auto",
             }
             .into(),
             Row::Theme => format!("‹ {} ›", ui::theme_name()),
@@ -317,7 +326,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
         Row::Lockdown => "Lockdown",
         Row::Name => "Your twyn's name",
         Row::Model => "Model",
-        Row::AutoMode => "Auto mode",
+        Row::AutoMode => "Permissions",
         Row::Theme => "Theme",
         Row::Research => "Web research",
         Row::Me => "Me",
@@ -379,8 +388,13 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
     if let Some(checked) = s.auto_check {
         let mark = if checked { "x" } else { " " };
         let warning = crate::tools::auto_warning(&app.model);
+        let label = if crate::tools::auto() {
+            "Unsafe: allow permanent single-file deletion on Unix"
+        } else {
+            "Auto: allow common commands and file writes"
+        };
         let text = format!(
-            "Turn on auto mode?\n{warning}\n\n[{mark}] I understand it can change or delete things without asking.\n\nSpace check · Enter turn on · Esc keep off"
+            "{label}?\n{warning}\n\n[{mark}] I accept the risk of data loss.\n\nSpace check · Enter turn on · Esc cancel"
         );
         f.render_widget(Clear, col);
         f.render_widget(

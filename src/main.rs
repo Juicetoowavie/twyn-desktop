@@ -1320,7 +1320,9 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
                         app.set("theme", name)?;
                     }
                     settings::Action::Models => app.open_models(None),
-                    settings::Action::AutoMode(on) => tools::save_auto(&app.db, &app.model, on)?,
+                    settings::Action::AutoMode(mode) => {
+                        tools::save_permission_mode(&app.db, &app.model, mode)?
+                    }
                     settings::Action::AutoUpdate => {
                         app.auto_update = !app.auto_update;
                         update::set_automatic(&app.db, app.auto_update)?;

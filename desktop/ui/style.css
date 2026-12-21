@@ -279,6 +279,8 @@ main { position: relative; min-width: 0; min-height: 0; }
 .note-line { color: var(--bad); font-size: var(--s); }
 
 .chat-dock {
+  --body: clamp(72px, min(10vw, 15vh), 120px);
+  padding-top: 26px;
   position: relative;
   display: flex; align-items: flex-end; gap: 8px; flex: none;
   margin: 0 max(24px, calc((100% - 760px) / 2)) 0 8px;
@@ -337,7 +339,6 @@ main { position: relative; min-width: 0; min-height: 0; }
 .chat-head { align-items: center; }
 /* Drawn 1.6x larger than the body so its bloom has room; the extra spills over neighbours. */
 .twyn-glass {
-  --body: clamp(72px, 10vw, 120px);
   width: calc(var(--body) * 1.6); margin: calc(var(--body) * -0.3); height: auto; aspect-ratio: 1;
   flex: none; cursor: grab; touch-action: none; position: relative; z-index: 2;
 }
@@ -539,13 +540,16 @@ body.lite :is(.working .tool-icon, #ask .tool-icon) { filter: none; }
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
 
-/* What the twyn is doing, floating above it: plain glowing words, no box. */
+/* A reserved line above the glass, outside the scrollable transcript. */
 .twyn-words {
-  position: absolute; transform: translate(-50%, -100%); pointer-events: none; white-space: nowrap;
-  z-index: 3; font-size: var(--s); letter-spacing: .02em; color: #e8eef4;
-  text-shadow: 0 0 12px rgba(255,255,255,.45), 0 0 28px rgba(159,224,255,.35);
+  position: absolute; left: 0; bottom: calc(var(--body) + 4px); pointer-events: none;
+  min-width: var(--body); max-width: min(210px, 70%); white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; text-align: center;
+  z-index: 3; font-size: 13px; line-height: 18px; letter-spacing: .01em;
+  color: #d4e1ed; opacity: .68; text-shadow: 0 0 10px #9fe0ff26;
   transition: opacity .35s ease, filter .35s ease;
 }
+.chat-dock:has(#memory-note.visible) .twyn-words { max-width: var(--body); }
 .twyn-words.out { opacity: 0; filter: blur(3px); }
 .twyn-words .dots::after { content: ""; animation: twyn-dots 1.4s steps(4) infinite; }
 @keyframes twyn-dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }

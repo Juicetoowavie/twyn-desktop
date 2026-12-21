@@ -341,7 +341,7 @@ export function character(canvas, { shape = "icosahedron", color = "#9fe0ff", wo
   const detach = film ? () => {} : grabbable(canvas, spin, () => { state.flash = 1; });
 
   const qSpin = new THREE.Quaternion(), qFace = new THREE.Quaternion(), qGlobe = new THREE.Quaternion();
-  const qAxis = new THREE.Quaternion(), euler = new THREE.Euler(), top = new THREE.Vector3();
+  const qAxis = new THREE.Quaternion(), euler = new THREE.Euler();
   let last = performance.now();
 
   if (!film) renderer.setAnimationLoop((nowMs) => {
@@ -382,9 +382,6 @@ export function character(canvas, { shape = "icosahedron", color = "#9fe0ff", wo
     sampleBehind();
     composer.render();
 
-    // The words sit just above the body.
-    top.set(0, 1.18, 0).project(camera);
-    words?.place((top.x * 0.5 + 0.5) * canvas.clientWidth, (-top.y * 0.5 + 0.5) * canvas.clientHeight - 4);
   });
 
   return {

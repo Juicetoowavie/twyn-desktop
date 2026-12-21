@@ -942,7 +942,11 @@ fn chat(f: &mut Frame, area: Rect, app: &App, i: usize) {
         None => app.model.clone().fg(th().dim),
     };
     let marker = if !app.locked && crate::tools::auto() {
-        " auto"
+        if crate::tools::permission_mode() == "unsafe" {
+            " UNSAFE"
+        } else {
+            " auto"
+        }
     } else {
         ""
     };

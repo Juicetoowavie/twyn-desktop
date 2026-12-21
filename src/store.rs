@@ -243,6 +243,16 @@ pub fn add_hud_turn(
     Ok(c)
 }
 
+/// Continue a desktop thread from the HUD without consuming its composer draft.
+pub fn continue_from_hud(db: &mut Connection, id: i64, said: &str, reply: &str) -> Result<Chat> {
+    let tx = db.transaction()?;
+    let mut c = chat(&tx, id)?;
+    append_turn(&tx, &mut c, said, reply, false)?;
+    tx.commit()?;
+    c.turns.push((said.to_owned(), reply.to_owned()));
+    Ok(c)
+}
+
 fn append_turn(
     tx: &Connection,
     chat: &mut Chat,
@@ -281,19 +291,28 @@ fn title(said: &str) -> String {
 /// What a chat remembers beyond its recent turns: the running summary of its older part (for
 /// a model holding `context` tokens), plus how many turns that summary covers.
 pub fn memory(db: &Connection, chat: i64, context: u32) -> (local::Memory, usize) {
-    let (summary, upto): (String, i64) = db
+    let (summary, upto, last_exchange): (String, i64, i64) = db
         .query_row(
-            "SELECT summary, summary_upto FROM chat WHERE id=?",
+            "SELECT summary, summary_upto, updated FROM chat WHERE id=?",
             [chat],
             |r| {
                 Ok((
                     r.get::<_, Option<String>>(0)?.unwrap_or_default(),
                     r.get(1)?,
+                    r.get(2)?,
                 ))
             },
         )
         .unwrap_or_default();
-    (local::Memory { context, summary }, upto.max(0) as usize)
+    (
+        local::Memory {
+            context,
+            summary,
+            last_exchange,
+            ..Default::default()
+        },
+        upto.max(0) as usize,
+    )
 }
 
 /// When a chat outgrows what the model can hold, fold the turns that no longer fit into its
@@ -446,6 +465,12 @@ fn hud_is_a_resumable_chat_and_deletion_breaks_the_binding() -> Result<()> {
     assert_eq!(saved.turns[1].0, "Desktop follow-up");
     assert_eq!(saved.draft, "Unsent");
     assert_eq!(chat(&db, other.id)?.turns, other.turns);
+    other.draft = "Unsent desktop text".into();
+    save_draft(&db, &other)?;
+    let continued = continue_from_hud(&mut db, other.id, "Continue", "OK")?;
+    assert_eq!(continued.draft, other.draft);
+    assert_eq!(continued.turns.len(), 2);
+    assert_eq!(hud_chat_id(&db)?, Some(id));
     delete_chat(&db, id)?;
     let replacement = new_chat(&db)?;
     assert_eq!(replacement.id, id);

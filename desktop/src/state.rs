@@ -36,6 +36,8 @@ pub struct Twyn {
     setup: Mutex<Option<JoinHandle<()>>>,
     /// The chat being answered, and the task answering it.
     run: Mutex<Option<(i64, u64, JoinHandle<()>)>>,
+    #[cfg(target_os = "linux")]
+    pub desktop_thread: Mutex<Option<i64>>,
     /// Questions waiting for the user: one-shot approvals and
     /// proposed routines.
     asks: Mutex<HashMap<u64, oneshot::Sender<bool>>>,
@@ -145,6 +147,8 @@ impl Twyn {
             endpoint: watch::channel(None).0,
             setup: Mutex::new(None),
             run: Mutex::new(None),
+            #[cfg(target_os = "linux")]
+            desktop_thread: Mutex::default(),
             asks: Mutex::default(),
             proposals: Mutex::default(),
             release: Mutex::new(None),
@@ -364,12 +368,13 @@ impl Twyn {
         self: &Arc<Self>,
         app: &AppHandle,
         said: String,
+        thread: Option<i64>,
     ) -> Result<mpsc::UnboundedReceiver<RunEvent>> {
         if self.model().is_empty() || !self.ready() {
             bail!("Wait for the model to wake up in Twyn.")
         }
         let (tx, rx) = mpsc::unbounded_channel();
-        self.start_turn(app, 0, Some(said), Some(tx), self.id())?;
+        self.start_turn(app, 0, Some(said), Some((tx, thread)), self.id())?;
         Ok(rx)
     }
 
@@ -378,7 +383,7 @@ impl Twyn {
         app: &AppHandle,
         chat: i64,
         said: Option<String>,
-        hud: Option<mpsc::UnboundedSender<RunEvent>>,
+        hud: Option<(mpsc::UnboundedSender<RunEvent>, Option<i64>)>,
         turn: u64,
     ) -> Result<()> {
         if !lockdown::model_allowed(&self.model()) {
@@ -393,24 +398,23 @@ impl Twyn {
         }
         let (me, window) = (self.clone(), app.clone());
         let task = tokio::spawn(async move {
+            #[cfg(target_os = "linux")]
+            let activity = crate::companion::Activity::new(&window, hud.is_some());
+            let thread = hud.as_ref().and_then(|(_, thread)| *thread);
             let emit = |e: RunEvent| {
-                if let Some(tx) = &hud {
+                #[cfg(target_os = "linux")]
+                activity.event(&e);
+                if let Some((tx, _)) = &hud {
                     let _ = tx.send(e);
                     return;
-                }
-                #[cfg(target_os = "linux")]
-                if let RunEvent::Tool {
-                    tool,
-                    phase: local::Phase::Start,
-                    ..
-                } = &e
-                {
-                    crate::companion::animate(*tool);
                 }
                 let _ = window.emit("run", json!({"chat": chat, "turn":turn,"event": e}));
             };
             me.check_awake(&window).await;
-            if let Err(e) = me.answer(chat, said.clone(), &emit, window.clone()).await {
+            if let Err(e) = me
+                .answer(chat, thread, said.clone(), &emit, window.clone())
+                .await
+            {
                 log_error(&e);
                 emit(RunEvent::Failed {
                     message: format!("{e:#}"),
@@ -450,6 +454,7 @@ impl Twyn {
     async fn answer(
         &self,
         chat: i64,
+        thread: Option<i64>,
         said: Option<String>,
         emit: &(dyn Fn(RunEvent) + Sync),
         window: AppHandle,
@@ -473,7 +478,9 @@ impl Twyn {
         let (turns, memory, skill, saved_id) = {
             let db = self.db();
             // Zero routes approvals and cancellation to the HUD only.
-            let saved_id = if chat == 0 {
+            let saved_id = if let Some(id) = thread {
+                Some(store::chat(&db, id)?.id)
+            } else if chat == 0 {
                 store::hud_chat_id(&db)?
             } else {
                 Some(chat)
@@ -493,14 +500,26 @@ impl Twyn {
             } else {
                 None
             };
-            let memory = if let Some(id) = saved_id {
+            let mut memory = if let Some(id) = saved_id {
                 store::memory(&db, id, at.context).0
             } else {
                 local::Memory {
                     context: at.context,
-                    summary: String::new(),
+                    ..Default::default()
                 }
             };
+            memory.surroundings = crate::companion::surroundings(chat == 0);
+            let model = self
+                .model()
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || ".:/_-".contains(*c))
+                .take(96)
+                .collect::<String>();
+            memory.surroundings.push_str(&format!(
+                " Model ready: {model}, context {} tokens. Automatic updates: {}.",
+                at.context,
+                update::automatic(&db)
+            ));
             (turns, memory, skill, saved_id)
         };
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -637,7 +656,11 @@ impl Twyn {
         let said = said.unwrap_or_default();
         let mut notice_chat = chat;
         let done = if chat == 0 {
-            let c = store::add_hud_turn(&mut self.db(), saved_id, &said, &reply)?;
+            let c = if let Some(id) = thread {
+                store::continue_from_hud(&mut self.db(), id, &said, &reply)?
+            } else {
+                store::add_hud_turn(&mut self.db(), saved_id, &said, &reply)?
+            };
             notice_chat = c.id;
             store::compact(&self.db(), &c, at.clone());
             let _ = window.emit("hud_chat_saved", json!({"id":c.id,"memory":memory_written}));
@@ -650,6 +673,14 @@ impl Twyn {
             let mut c = store::chat(&db, chat)?;
             store::add_turn(&mut db, &mut c, &said, &reply)?;
             store::compact(&db, &c, at.clone());
+            #[cfg(target_os = "linux")]
+            if !said.is_empty() && !lockdown::enabled() {
+                let dedicated = store::hud_chat_id(&db)? == Some(chat);
+                if !dedicated {
+                    *hold(&self.desktop_thread) = Some(chat);
+                }
+                crate::companion::changed(if dedicated { 0 } else { chat });
+            }
             RunEvent::Done { chat: c }
         };
         if !custom && !memory_written {

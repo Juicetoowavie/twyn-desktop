@@ -391,17 +391,15 @@ function lightweightGlass(canvas, { shape = "icosahedron", color = "#9fe0ff", sp
 
 /**
  * The words floating above a twyn (what it's doing): plain glowing text, no box. Lives in
- * the canvas's parent, so it survives a change of renderer. place() takes canvas-relative
- * coordinates of the spot just above the body.
+ * the canvas's parent, so it survives a change of renderer.
  */
 function twynWords(host) {
   const el = document.createElement("div");
   el.className = "twyn-words out";
   el.setAttribute("aria-live", "polite");
   host.append(el);
-  let shown = "", timer = 0, canvas = null;
+  let shown = "", timer = 0;
   return {
-    attach(c) { canvas = c; },
     say(text) {
       if (text === shown) return;
       shown = text;
@@ -414,11 +412,6 @@ function twynWords(host) {
         if (dots) el.append(Object.assign(document.createElement("span"), { className: "dots" }));
         el.classList.remove("out");
       }, 180);
-    },
-    place(x, y) {
-      if (!canvas) return;
-      el.style.left = `${canvas.offsetLeft + x}px`;
-      el.style.top = `${canvas.offsetTop + y}px`;
     },
     remove() { clearTimeout(timer); el.remove(); },
   };
@@ -448,7 +441,6 @@ function glass(canvas, options = {}) {
       canvas.replaceWith(fresh);
       canvas = fresh;
     }
-    words.attach(canvas);
     usingWorld = wanted();
     try {
       current = usingWorld ? characterFactory(canvas, { ...options, words }) : lightweightGlass(canvas, options);
@@ -457,7 +449,6 @@ function glass(canvas, options = {}) {
       const fresh = canvas.cloneNode(false);
       canvas.replaceWith(fresh);
       canvas = fresh;
-      words.attach(canvas);
       usingWorld = false;
       current = lightweightGlass(canvas, options);
     }
@@ -468,7 +459,6 @@ function glass(canvas, options = {}) {
     if (usingWorld) current?.activity?.(kind, text);
     else {
       // The lightweight glass doesn't change form: its words sit just above it.
-      words.place(canvas.clientWidth / 2, canvas.clientHeight * 0.2);
       words.say(text);
     }
   }

@@ -116,41 +116,11 @@ fn package_manager() -> Option<PackageManager> {
     })
 }
 
-/// Today's date, like "Saturday, December 19, 2026", from the system clock (UTC).
+/// Use the same wall clock as the person, including local daylight saving time.
 fn today() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let days = (secs / 86_400) as i64;
-    let (y, m, d) = civil(days);
-    const MONTHS: [&str; 12] = [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ];
-    const WEEKDAYS: [&str; 7] = [
-        "Thursday",
-        "Friday",
-        "Saturday",
-        "Sunday",
-        "Monday",
-        "Tuesday",
-        "Wednesday",
-    ];
-    format!(
-        "{}, {} {d}, {y}",
-        WEEKDAYS[days.rem_euclid(7) as usize],
-        MONTHS[m as usize - 1]
-    )
+    chrono::Local::now()
+        .format("%A, %B %-d, %Y, %H:%M local time (UTC%:z)")
+        .to_string()
 }
 
 /// Days since 1970-01-01 to (year, month, day), Howard Hinnant's civil-from-days.
@@ -279,6 +249,8 @@ pub struct Memory {
     pub context: u32,
     /// Running summary of everything before the turns sent word for word.
     pub summary: String,
+    pub last_exchange: i64,
+    pub surroundings: String,
 }
 
 /// Roughly how many characters fit in a token, for budgeting without a tokenizer.
@@ -341,6 +313,8 @@ fn history_room(memory: &Memory, input: &str) -> usize {
     let fixed = system_prompt(false).len()
         + tools::specs().to_string().len()
         + memory.summary.len()
+        + memory.surroundings.len()
+        + 280
         + input.len()
         + reply_limit(context as u32) as usize * CHARS_PER_TOKEN;
     (context * CHARS_PER_TOKEN).saturating_sub(fixed) * 4 / 5
@@ -380,6 +354,33 @@ pub fn window_start(history: &[(String, String)], memory: &Memory, input: &str) 
 pub fn context_with(history: &[(String, String)], input: &str, memory: &Memory) -> Vec<Value> {
     let start = window_start(history, memory, input);
     let mut system = system_prompt(history.is_empty());
+    system.push_str("\nYou are running in Twyn, a local AI assistant with shared desktop, terminal and Worldpapers chat history. Only use tools actually available to you. You cannot see the screen.");
+    if memory.surroundings.is_empty() {
+        system.push_str(" Current interface: Twyn terminal.");
+    } else {
+        system.push_str(&memory.surroundings);
+    }
+    let rules = tools::names()
+        .map(|name| {
+            let mode = if crate::abilities::enabled(name) {
+                crate::abilities::mode(name)
+            } else {
+                crate::abilities::Mode::Off
+            };
+            format!("{name}={mode:?}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let permissions = if crate::lockdown::enabled() {
+        "safe"
+    } else {
+        tools::permission_mode()
+    };
+    system.push_str(&format!("\nTwyn {} settings: Lockdown {}, permissions {permissions}, research {}. Abilities: {rules}. Ask means call the tool and let Twyn show the approval; text alone cannot grant permission. Sensitive actions can still require approval. If blocked, explain what is missing. Do not retry declined actions unless explicitly asked again.",env!("CARGO_PKG_VERSION"),crate::lockdown::enabled(),crate::research::current().name()));
+    let gap = crate::now().saturating_sub(memory.last_exchange);
+    if !history.is_empty() && memory.last_exchange > 0 && gap >= 60 {
+        system.push_str(&format!("\nLast exchange in this chat: {} days, {} hours, {} minutes ago. Account for the gap naturally; prior plans may have changed.",gap/86400,gap/3600%24,gap/60%60));
+    }
     if !memory.summary.trim().is_empty() {
         system += &format!(
             "\n\nEarlier in this conversation (summary):\n{}",
@@ -393,7 +394,21 @@ pub fn context_with(history: &[(String, String)], input: &str, memory: &Memory) 
     }
     let mut out = vec![json!({"role":"system","content":system})];
     for (q, raw) in &history[start..] {
-        let a = without_trail(raw);
+        let mut a = without_trail(raw);
+        // Keep the decision in the assistant turn, never as system instructions.
+        // Do not replay raw command output or file contents into later prompts.
+        if let Some(action) = raw.lines().find_map(|l| l.strip_prefix("✗ Declined: ")) {
+            a.push_str(&format!(
+                "\n[User declined; not executed: {}]",
+                action.chars().take(180).collect::<String>()
+            ));
+        } else if raw.lines().any(|l| l.starts_with("› ")) {
+            if raw.lines().any(|l| l.starts_with("✗ ")) {
+                a.push_str("\n[At least one tool failed. Do not assume it succeeded.]");
+            } else if raw.lines().any(|l| l.starts_with("✓ ")) {
+                a.push_str("\n[Twyn recorded a successful tool execution in this turn.]");
+            }
+        }
         if a.trim().is_empty() {
             continue;
         }
@@ -517,11 +532,11 @@ fn long_chats_keep_recent_turns_and_recall_older_ones() {
     );
     let small = Memory {
         context: 4096,
-        summary: String::new(),
+        ..Default::default()
     };
     let big = Memory {
         context: 32_768,
-        summary: String::new(),
+        ..Default::default()
     };
     // More context keeps more of the conversation word for word.
     assert!(window_start(&history, &big, "hi") < window_start(&history, &small, "hi"));
@@ -606,6 +621,39 @@ pub fn without_trail(reply: &str) -> String {
         .filter(|l| !is_trail(l))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[test]
+fn prompt_keeps_permissions_clock_and_recent_decision() {
+    let memory = Memory {
+        last_exchange: crate::now() - 90000,
+        surroundings: " Worldpapers desktop HUD".into(),
+        ..Default::default()
+    };
+    let messages = context_with(
+        &[(
+            "Check disk".into(),
+            format!("✗ Declined: Run: df -h /\n{DECLINED}"),
+        )],
+        "What happened?",
+        &memory,
+    );
+    let system = messages[0]["content"].as_str().unwrap();
+    for required in [
+        "local time",
+        "1 days, 1 hours",
+        "Worldpapers desktop HUD",
+        "run_command=",
+        "research ",
+    ] {
+        assert!(system.contains(required), "{required}");
+    }
+    assert!(
+        messages[2]["content"]
+            .as_str()
+            .unwrap()
+            .contains("not executed: Run: df -h /")
+    );
 }
 
 pub enum Update {

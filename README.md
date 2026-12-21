@@ -95,9 +95,11 @@ Twyn keeps your chats, your Me page and your models on your computer. Some thing
 
 Twyn reads files and lists folders without asking, except private places such as hidden folders and key files. After reading a file during a task, it asks before using the web tools. Check the exact command before approving it: the short description can miss details.
 
-**Auto mode** in Settings lets the selected model write ordinary files and run a limited set of simple commands without asking. This can overwrite or delete files. Administrator commands, complex shell commands and private file requests still need approval. Changing models turns auto mode off until you confirm again.
+**Permissions** in Settings apply to the selected model. Safe asks before commands and writes. Auto allows ordinary writes and supported simple commands without approval, including overwriting files. Unsafe also permits a single plain `rm`, `unlink` or `rmdir` target on Unix without flags. These changes can be permanent. Administrator access, complex commands, private file requests and explicit Ask rules still require review. Switching models resets permissions to Safe.
 
 **Administrator access:** Never type a computer password into Twyn. On Linux, review the exact command and approve it once. Twyn starts `/usr/bin/pkexec` directly for `sudo id`, `sudo id -u`, APT index updates and `apt` or `apt-get` installs with `-y` and plain package names. Your desktop's authentication agent handles any password prompt. Check the program and arguments in that dialog before authenticating. Other administrator commands, missing authentication agents and unattended `twyn ask --yes` requests cannot use this path. Approving an installation allows packages to run code as root.
+
+**Worldpapers on Cinnamon:** When you enable the companion, the HUD can display the latest three exchanges from the desktop conversation you just used. Use the App/HUD switch to return to the dedicated HUD chat. Anyone who can see your desktop can see an open HUD. Twyn includes the local time, elapsed time in the chat, permission settings and a short description of saved object positions in the model context. It does not capture the screen or include linked folder targets or note contents in that description.
 
 ## Where Twyn keeps things
 
