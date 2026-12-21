@@ -64,3 +64,5 @@
 2026-12-21 14:36 | Twyn (chat, local) | Closed the pending greeting when it ends without text so Enter works for the first message.
 2026-12-21 14:36 | Twyn (tests, local) | Added an isolated native ready-chat keyboard test to Linux checks and exercised drafts, streaming, history, settings, errors and cancellation at three window sizes.
 2026-12-21 14:36 | Twyn (packages, local) | Verified one empty Lockdown chat, allowed for WebView2 teardown and handled the project MIT prompt when checking its own DMG.
+2026-12-21 14:43 | Twyn (desktop, local) | Prevented clicks on composer padding from blurring the message field; reproduced and verified in WebKitGTK and Chromium.
+2026-12-21 14:43 | Twyn (tests, local) | Enabled the TEST overlay in the native keyboard fixture and exercised padding clicks, selection, streaming, restart and migration with disposable profiles.

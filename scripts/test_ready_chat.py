@@ -29,11 +29,12 @@ def exercise():
             print(event, flush=True)
         w = x("search", "--sync", "--onlyvisible", "--pid", str(app.pid)).splitlines()[0]
         time.sleep(2)
-        def type_in_chat(text):
-            x("mousemove", "--window", w, "560", "727", "click", "1", "type", "--delay", "70", text)
+        def type_in_chat(text, y="727"):
+            x("mousemove", "--window", w, "560", y, "click", "1", "type", "--delay", "70", text)
             time.sleep(.5)
 
-        type_in_chat("first")
+        # The bottom padding is inside the visible composer but outside the textarea.
+        type_in_chat("first", "752")
         expect("First draft")
         start("xmessage", "-title", "OtherFixture", "-geometry", "150x80+5+5", "Other")
         other = x("search", "--sync", "--onlyvisible", "--name", "OtherFixture")

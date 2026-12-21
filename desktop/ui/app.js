@@ -972,6 +972,8 @@ $("#composer").onsubmit = (e) => { e.preventDefault(); state.running ? stop() : 
 $("#composer").addEventListener("pointerdown", e => {
   if (!e.isTrusted || e.button !== 0 || !e.isPrimary || e.target.closest("button")) return;
   const box = $("#message");
+  // The default mouse action on the form padding would blur the textarea again.
+  if (e.target === e.currentTarget) e.preventDefault();
   // A DOM focus ring can survive a native focus change. Reacquire the webview
   // even when the textarea is already active. Let normal clicks position the caret.
   box.focus({preventScroll:true});

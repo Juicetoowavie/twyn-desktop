@@ -57,7 +57,7 @@ fn send(window: tauri::WebviewWindow, chat: i64, turn: u64, message: String) {
 
 #[tauri::command]
 fn scene() -> Value {
-    json!({})
+    json!({"preview":true})
 }
 
 #[tauri::command]
