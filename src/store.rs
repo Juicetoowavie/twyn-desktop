@@ -84,6 +84,7 @@ fn migrate(db: &Connection) -> Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY, title TEXT DEFAULT 'New chat', draft TEXT DEFAULT '', model TEXT DEFAULT '');
          CREATE TABLE IF NOT EXISTS turn(chat INTEGER, q TEXT, a TEXT);
+         CREATE INDEX IF NOT EXISTS turn_by_chat ON turn(chat);
          CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);",
     )?;
     let has = |column: &str| -> Result<bool> {
@@ -208,10 +209,15 @@ pub fn delete_chat(db: &Connection, id: i64) -> Result<()> {
 }
 
 pub fn save_draft(db: &Connection, chat: &Chat) -> Result<()> {
-    db.execute(
-        "UPDATE chat SET draft=? WHERE id=?",
-        params![chat.draft, chat.id],
-    )?;
+    set_draft(db, chat.id, &chat.draft)
+}
+
+pub fn set_draft(db: &Connection, id: i64, draft: &str) -> Result<()> {
+    let changed = db.execute("UPDATE chat SET draft=? WHERE id=?", params![draft, id])?;
+    anyhow::ensure!(
+        changed == 1,
+        "This chat was deleted before the draft was saved."
+    );
     Ok(())
 }
 
@@ -258,8 +264,13 @@ pub fn add_hud_turn(
     Ok(c)
 }
 
-/// Continue a desktop thread from the HUD without consuming its composer draft.
-pub fn continue_from_hud(db: &mut Connection, id: i64, said: &str, reply: &str) -> Result<Chat> {
+/// Desktop and HUD can receive a new draft while the previous reply streams.
+pub fn append_preserving_draft(
+    db: &mut Connection,
+    id: i64,
+    said: &str,
+    reply: &str,
+) -> Result<Chat> {
     let tx = db.transaction()?;
     let mut c = chat(&tx, id)?;
     append_turn(&tx, &mut c, said, reply, false)?;
@@ -486,14 +497,15 @@ fn hud_is_a_resumable_chat_and_deletion_breaks_the_binding() -> Result<()> {
     assert_eq!(chat(&db, other.id)?.turns, other.turns);
     other.draft = "Unsent desktop text".into();
     save_draft(&db, &other)?;
-    let continued = continue_from_hud(&mut db, other.id, "Continue", "OK")?;
+    let continued = append_preserving_draft(&mut db, other.id, "Continue", "OK")?;
     assert_eq!(continued.draft, other.draft);
     assert_eq!(continued.turns.len(), 2);
     assert_eq!(hud_chat_id(&db)?, Some(id));
     delete_chat(&db, id)?;
     let replacement = new_chat(&db)?;
     assert!(replacement.id > id);
-    assert!(continue_from_hud(&mut db, id, "Stale", "Reply").is_err());
+    assert!(append_preserving_draft(&mut db, id, "Stale", "Reply").is_err());
+    assert!(set_draft(&db, id, "Stale").is_err());
     assert!(add_turn(&mut db, &mut opened, "Stale", "Reply").is_err());
     assert!(turns(&db, replacement.id)?.is_empty());
     assert!(add_hud_turn(&mut db, Some(id), "Late", "Answer").is_err());

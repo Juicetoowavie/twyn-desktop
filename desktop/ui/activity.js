@@ -13,8 +13,9 @@ const symbols = {
   error: '<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 3v.2"/>',
 };
 
+const automaticAction = /^Ran without asking \((auto|unsafe) mode\): /;
 function actionFor(label) {
-  label = label.replace(/^Ran without asking \(auto mode\): /, "");
+  label = label.replace(automaticAction, "");
   if (label.startsWith("Searched:")) return ["search", "Searching the web", "Searched the web"];
   if (label.startsWith("Opened ")) return ["page", "Reading a web page", "Read a web page"];
   if (label.startsWith("Run:")) return ["command", "Running a command", "Ran a command"];
@@ -55,7 +56,8 @@ function showActivity(row, lines, running, host = "") {
     if (errors.at(-1).startsWith("! ")) title = errors.at(-1).slice(2);
   }
   if (active) title = host ? `Reading ${host}` : doing;
-  if (starts.some(l => l.startsWith("› Ran without asking (auto mode):"))) title += " · auto";
+  const mode = starts.map(l => automaticAction.exec(l.slice(2))?.[1]).find(Boolean);
+  if (mode) title += ` · ${mode}`;
   const summary = $("summary", row);
   if (row.dataset.step !== String(lines.length)) {
     row.dataset.step = String(lines.length);
@@ -80,7 +82,7 @@ function splitHistory(text) {
       lines[lines.length - 1] += `\n${line}`;
       continue;
     }
-    command = !fence && /^› (?:Ran without asking \(auto mode\): )?Run:/.test(line);
+    command = !fence && line.startsWith("› ") && line.slice(2).replace(automaticAction, "").startsWith("Run:");
     if (/^\s*(```|~~~)/.test(line)) fence = !fence;
     if (!fence && /^[›✓✗!] /.test(line)) lines.push(line);
     else words.push(line);

@@ -8,6 +8,8 @@ Newest release first. Twyn shows these notes in Settings → What's new.
 - Abilities: open the right sidebar to choose which tools Twyn can use and when it should ask. Debug lives beside it.
 - Lockdown: use an installed Twyn model offline. Online tools, file access by tools, commands, routines, updates and Worldpapers pause until you turn it off.
 - Replies now format headings, lists and code. A short notice tells you when Twyn saves a new fact to Me.
+- Each chat keeps its own draft across desktop and terminal. You can type your next message while a reply streams.
+- `twyn ask --yes` only approves supported simple commands and ordinary writes. Explicit Ask rules still apply, and new routines need interactive review.
 - Choose Safe, Auto or Unsafe in Settings → Access → Permissions on desktop or Settings → Permissions in the terminal. Auto can overwrite files. Unsafe also allows single-file deletion on Unix. Keep backups.
 - Twyn no longer asks for or stores your computer password. On Linux, supported administrator commands use the system authentication dialog after your approval. Other administrator commands must be reviewed separately in your own terminal.
 - A short update tour shows what changed. Tap to advance one feature at a time or replay it from Settings.

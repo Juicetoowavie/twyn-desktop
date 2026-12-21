@@ -41,7 +41,6 @@ struct Boot {
     /// Your twyn's body: its solid and the colour of its light.
     shape: String,
     color: String,
-    chats: Vec<ChatItem>,
     auto_update: bool,
     auto_mode: bool,
     permission_mode: &'static str,
@@ -54,18 +53,6 @@ struct ChatItem {
     id: i64,
     title: String,
     updated: i64,
-}
-
-fn chat_items(t: &Twyn) -> Res<Vec<ChatItem>> {
-    Ok(store::chats(&t.db())
-        .map_err(text)?
-        .into_iter()
-        .map(|c| ChatItem {
-            id: c.id,
-            title: c.title,
-            updated: c.updated,
-        })
-        .collect())
 }
 
 /// A twyn's body for a model: its solid and the colour of its light.
@@ -137,7 +124,6 @@ async fn boot(app: AppHandle, t: State<'_, Arc<Twyn>>, lock: State<'_, Lock>) ->
         name: t.name(),
         model_label: label(&model),
         model,
-        chats: chat_items(&t)?,
         auto_update,
         auto_mode: !locked && twyn::tools::auto(),
         permission_mode: twyn::tools::permission_mode(),
@@ -337,7 +323,25 @@ fn remove_model(t: State<'_, Arc<Twyn>>, id: String) -> Res<()> {
 
 #[tauri::command]
 fn chats(t: State<'_, Arc<Twyn>>) -> Res<Vec<ChatItem>> {
-    chat_items(&t)
+    let db = t.db();
+    let mut stmt = db
+        .prepare("SELECT id,title,updated FROM chat ORDER BY updated DESC,id DESC")
+        .map_err(text)?;
+    stmt.query_map([], |r| {
+        Ok(ChatItem {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            updated: r.get(2)?,
+        })
+    })
+    .map_err(text)?
+    .collect::<rusqlite::Result<_>>()
+    .map_err(text)
+}
+
+#[tauri::command]
+fn save_draft(t: State<'_, Arc<Twyn>>, id: i64, draft: String) -> Res<()> {
+    store::set_draft(&t.db(), id, &draft).map_err(text)
 }
 
 #[tauri::command]
@@ -771,6 +775,7 @@ fn main() {
             remove_model,
             chats,
             open_chat,
+            save_draft,
             new_chat,
             greet,
             delete_chat,

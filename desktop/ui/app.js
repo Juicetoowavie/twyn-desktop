@@ -305,7 +305,7 @@ listen("lockdown_changed", async ({ payload }) => {
     const pending = state.pending;
     dropLive();
     finishRun();
-    if (pending && !$("#message").value) $("#message").value = pending;
+    restoreMessage(pending);
   }
   state.engine = { status: "idle", stage: "", percent: null, error: "" };
   state.update = null;
@@ -353,10 +353,49 @@ function show(page) {
   document.querySelectorAll(".nav").forEach((b) => b.classList.toggle("on", b.dataset.page === page));
 }
 
+let draftTimer, draftWrite = Promise.resolve(), switching = false;
+function saveDraft() {
+  clearTimeout(draftTimer);
+  const id = state.chat?.id, draft = $("#message").value;
+  if (!id) return Promise.resolve(true);
+  draftWrite = draftWrite.then(() => invoke("save_draft", {id, draft})).then(() => true, e => {
+    toast(`Couldn't save this draft: ${e}`);
+    return false;
+  });
+  return draftWrite;
+}
+
+function restoreMessage(text) {
+  if (!text) return;
+  const box = $("#message");
+  box.value = text + (box.value ? "\n\n" + box.value : "");
+  grow();
+  saveDraft();
+}
+
+async function switchChat(id) {
+  if (switching) return false;
+  switching = true;
+  const box = $("#message");
+  box.readOnly = true;
+  try {
+    if (!(await saveDraft())) return false;
+    state.chat = await (id ? invoke("open_chat", {id}) : invoke("new_chat"));
+    box.value = state.chat.draft || "";
+    show("chat");
+    grow();
+    return true;
+  } catch (e) {
+    toast(String(e));
+    return false;
+  } finally {
+    switching = box.readOnly = false;
+  }
+}
+
 async function openChat(id) {
   if (state.running && state.chat && state.chat.id !== id) return toast("Your twyn is still answering. Stop it first.");
-  state.chat = await invoke("open_chat", { id });
-  show("chat");
+  if (!(await switchChat(id))) return;
   renderChat();
   refreshChats();
   $("#message").focus();
@@ -364,15 +403,13 @@ async function openChat(id) {
 
 async function newChat() {
   if (state.running) return toast("Your twyn is still answering. Stop it first.");
-  state.chat = await invoke("new_chat");
+  if (!(await switchChat())) return;
   if (state.boot.lockdown && !state.boot.model) {
-    show("chat");
     renderChat();
     refreshChats();
     return toast("Lockdown is on. Choose an installed model in Settings.", 7000);
   }
   startLive();
-  show("chat");
   renderChat();
   refreshChats();
   $("#message").focus();
@@ -383,9 +420,18 @@ async function newChat() {
 async function deleteChat(id, title) {
   if (!(await confirmDialog(`Delete “${title}”?`, "The chat is erased from this computer.", "Delete"))) return;
   if (state.running && state.chat?.id === id) await stop();
-  await invoke("delete_chat", { id });
-  const chats = await refreshChats();
   if (state.chat?.id === id) {
+    clearTimeout(draftTimer);
+    await draftWrite;
+  }
+  await invoke("delete_chat", { id });
+  const active = state.chat?.id === id;
+  if (active) {
+    state.chat = null;
+    $("#message").value = "";
+  }
+  const chats = await refreshChats();
+  if (active && !state.chat) {
     if (chats.length) openChat(chats[0].id);
     else newChat();
   }
@@ -705,8 +751,8 @@ listen("run", ({ payload }) => {
       const said = state.pending;
       dropLive();
       finishRun();
-      if (said) { $("#message").value = said; grow(); }
-      $(".messages").append(h("p", { class: "note-line" }, `${event.message}. Your message is back in the box to try again.`));
+      restoreMessage(said);
+      $(".messages").append(h("p", { class: "note-line" }, event.message + (said ? ". Your message is back in the box to try again." : "")));
       break;
     }
   }
@@ -727,34 +773,35 @@ function finishRun() {
 async function send() {
   const box = $("#message");
   const text = box.value.trim();
-  if (!text || !state.chat) return;
+  if (!text || !state.chat || switching) return;
   if (["/abilities", "/skills", "/debug"].includes(text.toLowerCase())) {
-    box.value = ""; grow();
+    box.value = ""; grow(); saveDraft();
     return openDrawer(text.toLowerCase()==="/skills"?"abilities":text.toLowerCase().slice(1));
   }
   if (state.running) return;
   if (/^\/lockdown(?:\s|$)/i.test(text)) {
     const arg = text.slice(9).trim().toLowerCase();
     if (!["", "on", "off", "status"].includes(arg)) return toast("Usage: /lockdown [on|off|status]");
-    box.value = ""; grow();
+    box.value = ""; grow(); saveDraft();
     const locked = state.boot.lockdown;
     if (arg === "status" || arg === (locked ? "on" : "off")) return toast(`Lockdown is ${locked ? "on" : "off"}`);
     return changeLockdown(!locked);
   }
   if (text.toLowerCase()==="/desktop") {
-    box.value = ""; grow();
+    box.value = ""; grow(); saveDraft();
     return startCompanion();
   }
   if (state.boot.lockdown && !state.boot.model) return toast("Offline. Choose an installed Twyn model or turn off Lockdown in Settings.",7000);
   box.value = "";
   grow();
+  saveDraft();
   state.pending = text;
   startLive();
   const list = $(".messages");
   list.append(userMsg(text, true), liveMsg());
   list.scrollTop = list.scrollHeight;
   try { await invoke("send", { chat: state.chat.id, message: text, turn: state.turn }); }
-  catch (e) { dropLive(); state.pending = ""; finishRun(); box.value = text; toast(String(e)); }
+  catch (e) { dropLive(); finishRun(); restoreMessage(text); toast(String(e)); }
 }
 
 async function stop() {
@@ -784,7 +831,12 @@ function grow() {
 }
 
 $("#composer").onsubmit = (e) => { e.preventDefault(); state.running ? stop() : send(); };
-$("#message").addEventListener("input", grow);
+$("#message").addEventListener("input", () => {
+  grow();
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(saveDraft, 180);
+});
+window.addEventListener("pagehide", () => { if (draftTimer) saveDraft(); });
 $("#message").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
   if (e.key === "Escape" && !e.repeat && state.running && !state.ask && drawer.inert) stop();
@@ -1094,7 +1146,7 @@ async function renderSettings(category=settingsCategory) {
     h("div", { class: "row-set" }, h("div", { class: "what" }, h("b", {}, "Problem report"), report), h("button", {
       onclick: async () => {
         const [path, copied] = await invoke("problem_report");
-        report.textContent = `Saved to ${path}${copied ? " and copied" : ""}. Attach it to an issue on github.com/realvitali/twyn-desktop.`;
+        report.textContent = `Saved to ${path}${copied ? " and copied" : ""}. Review the logs for personal details before sharing.`;
       },
     }, "Create")),
     h("h3", { class: "danger" }, "Danger zone"),

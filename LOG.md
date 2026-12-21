@@ -7,3 +7,7 @@
 2026-12-21 08:35 | Twyn (desktop, local) | Prevented chat ID reuse and late saves, disconnected the HUD in Lockdown, improved terminal context and permission feedback, and updated tour directions.
 2026-12-21 08:35 | Twyn (desktop, local) | Verified Linux profile migration from 0.0.2-alpha, first run, restart, tour dismissal and permission levels.
 2026-12-21 08:40 | Twyn (desktop, local) | Added native build, test and isolated startup checks for supported desktop and terminal platforms.
+2026-12-21 08:46 | Twyn (desktop, local) | Fixed release workflow syntax, tested full library before drafting and adjusted platform-specific checks.
+2026-12-21 08:46 | Twyn (desktop, local) | Saved desktop drafts per chat, retained typed follow-ups and loaded only titles and timestamps in Recent.
+2026-12-21 08:46 | Twyn (desktop, local) | Restricted unattended approvals, rejected missing model IDs, improved terminal output and corrected activity labels.
+2026-12-21 08:46 | Twyn (desktop, local) | Aligned desktop descriptions, report privacy guidance, release notes and Settings instructions.

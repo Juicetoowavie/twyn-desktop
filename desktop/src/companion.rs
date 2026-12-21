@@ -89,84 +89,85 @@ pub fn surroundings(hud: bool) -> String {
     } else {
         "Twyn desktop app"
     };
-    let mut result = format!(
+    let result = format!(
         " Current interface: {surface}. Desktop: Recent chats and Me on the left, Abilities and Debug on the right. Settings: General for model, research and Worldpapers; Access for Lockdown and permissions; Sound & display for performance; Updates for release notes; Help for reports and reset. The HUD supports inline approval; admin requests require desktop review."
     );
-    if !twyn::lockdown::enabled() {
-        #[cfg(target_os = "linux")]
-        if let Some(settings) = cinnamon()
-            && settings
-                .strv("enabled-desklets")
-                .iter()
-                .any(|r| r.starts_with("twyn@worldpapers:"))
-            && let Some(key) = active()
-        {
-            let folder = glib::home_dir()
-                .join(".local/share/worldpaper/presets")
-                .join(&key);
-            let read = |p: &str| -> Value {
-                let file = folder.join(p);
-                if file.is_symlink()
-                    || !file.is_file()
-                    || file.metadata().is_ok_and(|m| m.len() > 512_000)
+    #[cfg(target_os = "linux")]
+    let mut result = result;
+    #[cfg(target_os = "linux")]
+    if !twyn::lockdown::enabled()
+        && let Some(settings) = cinnamon()
+        && settings
+            .strv("enabled-desklets")
+            .iter()
+            .any(|r| r.starts_with("twyn@worldpapers:"))
+        && let Some(key) = active()
+    {
+        let folder = glib::home_dir()
+            .join(".local/share/worldpaper/presets")
+            .join(&key);
+        let read = |p: &str| -> Value {
+            let file = folder.join(p);
+            if file.is_symlink()
+                || !file.is_file()
+                || file.metadata().is_ok_and(|m| m.len() > 512_000)
+            {
+                return Value::Null;
+            }
+            std::fs::read(file)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default()
+        };
+        let pos = read("positions/twyn@worldpapers.json");
+        let world = if key == "001-vitali-truck" {
+            "Vitali Truck"
+        } else {
+            "custom world"
+        };
+        result.push_str(&format!(" Your glass companion is enabled in Worldpapers ({world}). Saved object locations relative to you, not live vision:"));
+        if let Some(items) = read("layout.json")["items"].as_object() {
+            for (key, item) in items.iter().take(24) {
+                if item["visible"] == false
+                    || !key
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
                 {
-                    return Value::Null;
+                    continue;
                 }
-                std::fs::read(file)
-                    .ok()
-                    .and_then(|b| serde_json::from_slice(&b).ok())
-                    .unwrap_or_default()
-            };
-            let pos = read("positions/twyn@worldpapers.json");
-            let world = if key == "001-vitali-truck" {
-                "Vitali Truck"
-            } else {
-                "custom world"
-            };
-            result.push_str(&format!(" Your glass companion is enabled in Worldpapers ({world}). Saved object locations relative to you, not live vision:"));
-            if let Some(items) = read("layout.json")["items"].as_object() {
-                for (key, item) in items.iter().take(24) {
-                    if item["visible"] == false
-                        || !key
-                            .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-                    {
-                        continue;
+                let kind = match item["template"].as_str().unwrap_or("") {
+                    "memo" => "sticky note",
+                    "instant" => "photo",
+                    "note" => "Algorithm note",
+                    "crate" => "Metal crate",
+                    "led" => "clock",
+                    "switch" => "button",
+                    "wood" => "shortcut",
+                    k @ ("radio" | "ball" | "speaker" | "globe" | "mailbox") => k,
+                    _ => continue,
+                };
+                let saved = read(&format!("positions/{key}.json"));
+                let at = if saved.is_null() {
+                    &item["placement"]
+                } else {
+                    &saved
+                };
+                let at = if at.is_object() {
+                    if at["open"] == true {
+                        &at["desk"]
+                    } else {
+                        &at["pin"]
                     }
-                    let kind = match item["template"].as_str().unwrap_or("") {
-                        "memo" => "sticky note",
-                        "instant" => "photo",
-                        "note" => "Algorithm note",
-                        "crate" => "Metal crate",
-                        "led" => "clock",
-                        "switch" => "button",
-                        "wood" => "shortcut",
-                        k @ ("radio" | "ball" | "speaker" | "globe" | "mailbox") => k,
-                        _ => continue,
-                    };
-                    let saved = read(&format!("positions/{key}.json"));
-                    let at = if saved.is_null() {
-                        &item["placement"]
-                    } else {
-                        &saved
-                    };
-                    let at = if at.is_object() {
-                        if at["open"] == true {
-                            &at["desk"]
-                        } else {
-                            &at["pin"]
-                        }
-                    } else {
-                        at
-                    };
-                    let side = match at[0].as_f64().zip(pos[0].as_f64()) {
-                        Some((x, px)) if x < px - 80. => "left",
-                        Some((x, px)) if x > px + 80. => "right",
-                        Some(_) => "center",
-                        None => "position unknown",
-                    };
-                    result.push_str(&format!(" {kind} ({side});"));
-                }
+                } else {
+                    at
+                };
+                let side = match at[0].as_f64().zip(pos[0].as_f64()) {
+                    Some((x, px)) if x < px - 80. => "left",
+                    Some((x, px)) if x > px + 80. => "right",
+                    Some(_) => "center",
+                    None => "position unknown",
+                };
+                result.push_str(&format!(" {kind} ({side});"));
             }
         }
     }
@@ -179,7 +180,9 @@ pub fn scene() -> Value {
     if twyn::lockdown::enabled() {
         return json!({"lockdown": true, "preview":preview});
     }
-    let mut info = json!({"preview":preview});
+    let info = json!({"preview":preview});
+    #[cfg(target_os = "linux")]
+    let mut info = info;
     #[cfg(target_os = "linux")]
     if let Some(settings) = cinnamon() {
         let data = glib::home_dir().join(".local/share");

@@ -78,11 +78,13 @@ Type a message and press Enter.
 - **Desktop app:** Ctrl+N starts a new chat, Ctrl+B shows or hides the chat list, Ctrl+D opens the debug drawer. Settings → Sound & display includes a Test button beside Performance mode. Settings → Access controls permissions and Lockdown.
 - **Terminal app:** **F1** shows the keyboard shortcuts. In a chat, `/home`, `/settings`, `/me`, `/models` and `/new` jump around, and Esc goes back.
 
-`twyn --version` prints the version. Settings → What's new lists the changes in each release.
+`twyn --version` prints the version. On desktop, open Settings → Updates → What's new for release notes. In the terminal, use Settings → What's new.
+
+`twyn ask "question"` runs without an interactive approval dialog. It declines approval prompts by default. `--yes` permits supported simple commands and ordinary file writes, including overwrites. Explicit Ask rules, deletions, private files, new routines and administrator actions still require interactive review. Use `twyn ask --help` for options.
 
 ## Updates
 
-Twyn checks once a day for a new version and tells you when one is out; Settings → Update installs it in one step (the terminal app picks it up the next time you open it, the desktop app restarts itself). Every update is checked against the release key's signature before it's installed. Turn off **Check automatically** in Settings to only check when you ask. A copy built from source only says when a new version is out.
+Twyn checks once a day for a new version. On desktop, open Settings → Updates. In the terminal, use Settings → Update. Twyn verifies the release signature before installing an update. The desktop app restarts itself; reopen the terminal app to use its new version. Turn off **Check automatically** to check only when you ask.
 
 ## Privacy
 
@@ -113,13 +115,13 @@ Set `TWYN_HOME` to keep everything somewhere else, such as a larger drive. If Tw
 
 ## Problems
 
-If Twyn crashes, it saves a problem report to your Desktop and copies it to the clipboard. You can also create one any time from Settings → Send a problem report, or with `twyn report`. Reports include versions, hardware and recent logs, never your chats or Me page.
+If Twyn crashes, it tries to save a problem report to your Desktop and copy it to the clipboard. You can also create one from Settings → Help → Problem report on desktop, or with `twyn report`. Reports include versions, hardware and recent logs. Check for personal details before sharing.
 
-Settings → Send feedback opens a new GitHub issue with the version filled in. Bug reports and ideas are welcome at https://github.com/realvitali/twyn-desktop/issues.
+Settings → Help → Send feedback opens a new GitHub issue with the version filled in. Bug reports and ideas are welcome at https://github.com/realvitali/twyn-desktop/issues.
 
 ## Uninstall
 
-Settings → Factory reset erases everything Twyn stored. Then remove the program: on Windows through Settings → Apps (the desktop app) or by deleting the file (the terminal app), on a Mac by moving Twyn to the Trash, and on Linux by deleting the AppImage or file (or `sudo apt remove twyn` for the .deb). You can also delete the folder listed above.
+On desktop, Settings → Help → Factory reset Twyn erases your chats, Me page, twyns and downloaded models. Then remove the program: on Windows through Settings → Apps (the desktop app) or by deleting the file (the terminal app), on a Mac by moving Twyn to the Trash, and on Linux by deleting the AppImage or file (or `sudo apt remove twyn` for the .deb). You can also delete the folder listed above.
 
 ## Models and licenses
 

@@ -608,6 +608,7 @@ impl Twyn {
                     explanation,
                     sudo,
                     reply,
+                    ..
                 } => {
                     let id = self.id();
                     hold(&self.asks).insert(id, reply);
@@ -660,7 +661,7 @@ impl Twyn {
         let mut notice_chat = chat;
         let done = if chat == 0 {
             let c = if let Some(id) = thread {
-                store::continue_from_hud(&mut self.db(), id, &said, &reply)?
+                store::append_preserving_draft(&mut self.db(), id, &said, &reply)?
             } else {
                 store::add_hud_turn(&mut self.db(), saved_id, &said, &reply)?
             };
@@ -673,8 +674,7 @@ impl Twyn {
             }
         } else {
             let mut db = self.db();
-            let mut c = store::chat(&db, chat)?;
-            store::add_turn(&mut db, &mut c, &said, &reply)?;
+            let c = store::append_preserving_draft(&mut db, chat, &said, &reply)?;
             store::compact(&db, &c, at.clone());
             #[cfg(target_os = "linux")]
             if !said.is_empty() && !lockdown::enabled() {

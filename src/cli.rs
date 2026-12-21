@@ -42,7 +42,14 @@ pub async fn ask(args: &[String]) -> Result<()> {
         match a.as_str() {
             "--yes" => yes = true,
             "--verbose" => verbose = true,
-            "--model" => model = it.next().cloned(),
+            "--model" => {
+                model = Some(
+                    it.next()
+                        .filter(|v| !v.starts_with('-') && !v.trim().is_empty())
+                        .context("--model requires a model ID")?
+                        .clone(),
+                )
+            }
             "-h" | "--help" => {
                 println!("{HELP}");
                 return Ok(());
@@ -63,25 +70,17 @@ pub async fn ask(args: &[String]) -> Result<()> {
         }
     });
     // The model chosen in the app, unless one is named here; else the first one installed.
-    let db = crate::store::open().ok();
-    if let Some(db) = &db {
-        crate::servers::remember(crate::store::known_servers(db));
-    }
+    let db = crate::store::open().context("Could not load Twyn's permissions")?;
+    crate::servers::remember(crate::store::known_servers(&db));
     let id = model
-        .or_else(|| db.as_ref().and_then(|db| crate::store::get(db, "model")))
+        .or_else(|| crate::store::get(&db, "model"))
         .or_else(|| models::installed().first().map(|m| m.name.clone()))
         .context("No model set up yet. Open Twyn once to choose one.")?;
     anyhow::ensure!(
         twyn::lockdown::model_allowed(&id),
         "Lockdown requires a locally installed Twyn model."
     );
-    let hints = db.as_ref().map_or(
-        engine::Hints {
-            prompt_tps: 40.0,
-            wake_secs: 60.0,
-        },
-        |db| crate::store::hints(db, &id),
-    );
+    let hints = crate::store::hints(&db, &id);
     let server = engine::prepare(&http, &hw, &id, hints, &tx).await?.server;
     let at = server.endpoint();
     eprintln!(
@@ -112,7 +111,7 @@ pub async fn ask(args: &[String]) -> Result<()> {
         surroundings: format!(
             " Current interface: twyn ask (noninteractive terminal). Approval prompts are {}. Administrator requests are always declined.",
             if yes {
-                "automatically accepted with --yes"
+                "declined except for supported simple commands and ordinary writes without explicit Ask rules (--yes)"
             } else {
                 "automatically declined"
             }
@@ -122,7 +121,7 @@ pub async fn ask(args: &[String]) -> Result<()> {
     memory.describe_model(&server.model, None);
     let mut covered = 0;
     for q in questions.into_iter().filter(|q| !q.trim().is_empty()) {
-        println!("\nyou   {q}");
+        println!("\nyou   {}", printable(&q));
         let start = std::time::Instant::now();
         let reply = turn(&http, &at, &history, &memory, &q, yes, verbose).await?;
         println!("      ({:.1}s)", start.elapsed().as_secs_f32());
@@ -185,7 +184,7 @@ async fn turn(
                 print!("{}", printable(&t));
             }
             Update::Clear => {
-                if !text.is_empty() {
+                if !local::without_trail(&text).trim().is_empty() {
                     println!("\n      [reply discarded]");
                     print!("      ");
                 }
@@ -194,9 +193,9 @@ async fn turn(
             Update::Step(s) => {
                 println!("\n      {}", printable(&s));
                 print!("      ");
-                text += &format!("\n{s}\n");
+                local::reply::step(&mut text, &s);
             }
-            Update::Log(l) if verbose => println!("\n      · {l}"),
+            Update::Log(l) if verbose => println!("\n      · {}", printable(&l)),
             Update::Stats(t) if verbose => println!(
                 "\n      · read {} tokens in {:.1}s, wrote {} at {:.1}/s",
                 t["prompt_n"],
@@ -208,33 +207,25 @@ async fn turn(
                 label,
                 explanation,
                 reply,
-                sudo,
+                unattended,
+                ..
             } => {
-                let yes = yes && !sudo;
-                println!("{} · {}", explanation.level, explanation.summary);
+                let yes = yes && unattended;
                 println!(
-                    "\n      ? {label} → {}",
+                    "{} · {}",
+                    explanation.level,
+                    printable(&explanation.summary)
+                );
+                println!(
+                    "\n      ? {} → {}",
+                    printable(&label),
                     if yes { "approved" } else { "declined" }
                 );
                 let _ = reply.send(yes);
             }
-            Update::Routine(p, reply) => {
-                let ok = if yes {
-                    match crate::routines::save_now(&p) {
-                        Ok(()) => true,
-                        Err(e) => {
-                            eprintln!("\n      (couldn't save the routine: {e})");
-                            false
-                        }
-                    }
-                } else {
-                    false
-                };
-                println!(
-                    "\n      ? routine {p:?} → {}",
-                    if ok { "approved" } else { "declined" }
-                );
-                let _ = reply.send(ok);
+            Update::Routine(_, reply) => {
+                println!("\n      Routine declined. Review new routines in the interactive app.");
+                let _ = reply.send(false);
             }
             _ => {}
         }

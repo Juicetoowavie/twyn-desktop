@@ -19,6 +19,12 @@ with tempfile.TemporaryDirectory() as home:
     print(version)
     assert version.startswith("twyn ")
     assert "lockdown" in cli("--help")
+    assert "--model" in cli("ask", "--help")
+    missing = subprocess.run(
+        [bin_dir / ("twyn" + suffix), "ask", "--model"], env=env,
+        timeout=20, text=True, capture_output=True
+    )
+    assert missing.returncode != 0 and "requires a model ID" in missing.stderr
     for mode in ("on", "off"):
         assert cli("lockdown", mode) == cli("lockdown", "status") == f"Lockdown: {mode}"
 

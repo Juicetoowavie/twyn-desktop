@@ -35,7 +35,7 @@ jobs:
           grep -q "^## $version" CHANGELOG.md || { echo "CHANGELOG.md has no notes for $version"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Validate the generated update film
-        run: cargo test --locked -p twyn --lib tour::
+        run: cargo test --locked -p twyn --lib
       - name: Release notes from the changelog
         run: |
           awk -v v="## ${{ steps.version.outputs.version }}" '$0==v{on=1;print;next} /^## /{on=0} on' CHANGELOG.md > notes.md

@@ -239,13 +239,6 @@ pub fn init(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// Save a routine approved in the plain-terminal client (`twyn ask --yes`).
-pub fn save_now(p: &Proposal) -> Result<()> {
-    let db = Connection::open(engine::data_dir().join("chats.sqlite3"))?;
-    init(&db)?;
-    p.save(&db, now())
-}
-
 struct Sample {
     disk: Option<u64>,
     ram: u64,

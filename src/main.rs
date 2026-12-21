@@ -20,7 +20,7 @@ use tokio::{
 };
 use twyn::{
     changelog, checks, download, engine, hardware, intro, local, lockdown, log_error, models, now,
-    persona, report, routines, sensors, servers, store, tools, update,
+    persona, report, sensors, servers, store, tools, update,
 };
 
 use store::Chat;
@@ -1020,6 +1020,7 @@ impl App {
                     explanation,
                     sudo,
                     reply,
+                    ..
                 } => {
                     run.ask = Some(Ask {
                         label: format!("{} · {}\n{label}", explanation.level, explanation.summary),
@@ -1767,7 +1768,7 @@ async fn main() -> Result<()> {
     ) {
         return cli::lockdown(&args[2..]);
     }
-    if args.iter().any(|a| a == "--help" || a == "-h") {
+    if args.get(1).is_some_and(|a| a == "--help" || a == "-h") {
         println!(
             "twyn {}\n\nA local AI assistant for your terminal.\n\nusage:\n  twyn                        open the app\n  twyn ask [--yes] [QUESTION] ask from a script or a pipe\n  twyn report                 save a problem report\n  twyn --version              print the version\n  twyn --help                 this text\n\nEnvironment:\n  TWYN_HOME        keep Twyn's data somewhere else\n  TWYN_CONTEXT     limit how much conversation it holds (tokens)\n  TWYN_ENGINE      force an engine: cuda13, cuda12, gpu or cpu\n  TWYN_NO_INSTALL  Windows: run without installing",
             changelog::VERSION

@@ -701,6 +701,7 @@ pub enum Update {
         label: String,
         explanation: tools::Explained,
         sudo: bool,
+        unattended: bool,
         reply: oneshot::Sender<bool>,
     },
     Done(Result<()>),
@@ -1974,9 +1975,11 @@ async fn run_call(
         return if recv.await.unwrap_or(false) {
             tool(Phase::Start)?;
             tool(Phase::Done)?;
-            tx.send(Update::Step("✓ Routine saved · F3 to manage".into()))?;
+            tx.send(Update::Step(
+                "✓ Routine saved · Manage with F3 in the terminal app".into(),
+            ))?;
             Ok((
-                "Routine approved and saved in Twyn. F3 to manage.".into(),
+                "Routine approved and saved in Twyn. Manage with F3 in the terminal app.".into(),
                 true,
             ))
         } else {
@@ -1998,6 +2001,7 @@ async fn run_call(
             label: label.clone(),
             explanation: tools::explain(name, args),
             sudo,
+            unattended: !sudo && crate::abilities::unattended(name, args),
             reply,
         })?;
         if !answer.await.unwrap_or(false) {
@@ -2441,22 +2445,26 @@ async fn tool_events_bracket_a_call() {
     std::fs::write(&file, "hello").unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let args = json!({"path": file.to_string_lossy()});
-    let (_, ok) = run_call(
-        &client().unwrap(),
-        "read_file",
-        &args,
-        &tx,
-        &mut Default::default(),
-        &mut false,
-        "",
-    )
-    .await
-    .unwrap();
-    std::fs::remove_file(&file).unwrap();
-    assert!(ok);
+    // Windows temp files can be in AppData, which requires approval.
+    let task = tokio::spawn(async move {
+        run_call(
+            &client().unwrap(),
+            "read_file",
+            &args,
+            &tx,
+            &mut Default::default(),
+            &mut false,
+            "",
+        )
+        .await
+        .unwrap()
+    });
     let mut seen = vec![];
-    while let Ok(u) = rx.try_recv() {
+    while let Some(u) = rx.recv().await {
         match u {
+            Update::Ask {
+                reply, sudo: false, ..
+            } => reply.send(true).unwrap(),
             Update::Tool {
                 id,
                 kind,
@@ -2467,6 +2475,9 @@ async fn tool_events_bracket_a_call() {
             _ => {}
         }
     }
+    let (_, ok) = task.await.unwrap();
+    std::fs::remove_file(&file).unwrap();
+    assert!(ok);
     let name = file.file_name().unwrap().to_string_lossy();
     let id = seen[1].split(' ').nth(1).unwrap().to_string();
     assert_eq!(

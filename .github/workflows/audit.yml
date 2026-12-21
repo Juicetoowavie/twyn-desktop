@@ -41,4 +41,9 @@ jobs:
       - if: runner.os != 'Linux'
         run: python scripts/smoke.py
       - if: runner.os == 'Linux'
-        run: xvfb-run -a python3 scripts/smoke.py
+        run: |
+          if [ "$RUNNER_ARCH" = ARM64 ]; then
+            python3 scripts/smoke.py
+          else
+            xvfb-run -a python3 scripts/smoke.py
+          fi

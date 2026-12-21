@@ -10,10 +10,7 @@ pub fn text(crash: Option<&str>) -> String {
     let mut r = String::new();
     let now = chrono::Local::now();
     let hw = Hardware::detect();
-    let _ = writeln!(
-        r,
-        "TWYN PROBLEM REPORT · paste all of this to the Twyn developer"
-    );
+    let _ = writeln!(r, "Twyn problem report · review the logs before sharing");
     let _ = writeln!(r, "When:     {}", now.format("%Y-%m-%d %H:%M:%S %:z"));
     let _ = writeln!(
         r,
@@ -80,7 +77,7 @@ pub fn text(crash: Option<&str>) -> String {
     }
     let _ = writeln!(
         r,
-        "\n(Not included: your chats, your Me page, or your twyns' souls.)"
+        "\nCheck the logs for personal details before sharing this report."
     );
     r
 }
@@ -237,7 +234,7 @@ pub fn explain(what: &str, path: &std::path::Path, copied: bool) {
         eprintln!("It's also copied, so you can paste it straight into a message.");
     }
     eprintln!(
-        "Please send it to github.com/realvitali/twyn-desktop/issues. It contains no chats or personal notes.\n"
+        "Review the logs for personal details before sharing at github.com/realvitali/twyn-desktop/issues.\n"
     );
     eprintln!("Press Enter to close.");
     let _ = std::io::stdin().read_line(&mut String::new());
