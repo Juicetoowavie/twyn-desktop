@@ -22,3 +22,4 @@
 2026-12-21 11:55 | Twyn (development, local) | Enabled the local Studio user service and initialized its separate checklist with review and verification tasks.
 2026-12-21 11:59 | Twyn (desktop, local) | Moved Worldpapers to Integrations with direct placement, disconnect and setup guidance, listed future apps, added Support Twyn and updated help and release notes.
 2026-12-21 12:01 | Twyn (development, local) | Recorded the Settings change and outstanding donation link in Studio after testing the six categories at four widths.
+2026-12-21 12:21 | Twyn (agent, local) | Matched approval bytes to exact file content, verified writes by reading back the same handle and required before/after evidence for plain Unix removals.

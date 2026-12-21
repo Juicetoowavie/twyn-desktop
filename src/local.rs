@@ -915,10 +915,7 @@ impl Evidence {
                 .next()
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            self.removal |= matches!(
-                program.as_str(),
-                "rm" | "unlink" | "rmdir" | "del" | "remove-item"
-            ) && !cmd.contains(['|', ';', '&', '\n']);
+            self.removal |= tools::removal_target(cmd).is_some();
             self.write |= matches!(
                 program.as_str(),
                 "touch" | "cp" | "mv" | "mkdir" | "new-item" | "set-content"
@@ -2270,7 +2267,7 @@ fn a_disk_check_is_not_a_cleanup() {
     evidence.success("run_command", &json!({"command":"echo rm test.txt"}));
     assert!(evidence.unsupported("Removed test.txt"));
     evidence.success("run_command", &json!({"command":"rm test.txt"}));
-    assert!(!evidence.unsupported("Removed test.txt"));
+    assert_eq!(evidence.unsupported("Removed test.txt"), !cfg!(unix));
     assert!(evidence.unsupported(marker));
     let history = context(
         &[(

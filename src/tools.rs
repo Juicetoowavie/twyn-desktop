@@ -101,11 +101,11 @@ pub fn is_tool(name: &str) -> bool {
 }
 
 mod permissions;
-pub(crate) use permissions::automatic;
 pub use permissions::{
     Explained, Risk, auto, auto_warning, explain, load_auto, permission_mode, save_auto,
     save_permission_mode,
 };
+pub(crate) use permissions::{automatic, removal_target};
 
 /// Default approval policy, before applying any explicit auto-mode exceptions.
 pub fn needs_approval(name: &str, args: &Value, read_files: bool) -> bool {
@@ -206,7 +206,7 @@ pub fn label(name: &str, args: &Value) -> String {
         "write_file" => format!(
             "Write {} ({} bytes)",
             arg(args, "path"),
-            arg(args, "content").len()
+            args["content"].as_str().unwrap_or_default().len()
         ),
         "web_search" => format!("Searched: {}", arg(args, "query")),
         "fetch_url" => format!("Opened {}", arg(args, "url")),
@@ -353,7 +353,18 @@ pub(crate) async fn outcome(
     check(name, args)?;
     let out = crate::lockdown::online(async {
         match name {
-            "run_command" => shell(arg(args, "command"), 300).await,
+            "run_command" => {
+                let command = arg(args, "command");
+                let removal = permissions::removal_target(command).map(expand);
+                let existed = removal.as_ref().is_some_and(|p| p.symlink_metadata().is_ok());
+                let output = shell(command, 300).await;
+                match (output, removal) {
+                    (Ok(_), Some(path)) if !existed || !absent(&path) => Err(
+                        "The command exited successfully, but removal was not verified. Do not repeat it automatically.".into()
+                    ),
+                    (result, _) => result,
+                }
+            }
             "read_file" => read_path(arg(args, "path")),
             "write_file" => write_file(arg(args, "path"), args["content"].as_str().unwrap_or("")),
             "web_search" => web_search(http, arg(args, "query"), report).await,
@@ -657,12 +668,37 @@ fn read_file(p: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&buf).to_string())
 }
 
+fn absent(path: &std::path::Path) -> bool {
+    path.symlink_metadata()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
 fn write_file(p: &str, content: &str) -> Result<String, String> {
+    use std::io::{Read, Seek, Write};
     let path = expand(p);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&path, content).map_err(|e| format!("{}: {e}", path.display()))?;
+    // Verify through the same handle and bound the read even if another writer appends.
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    file.write_all(content.as_bytes())
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut saved = Vec::new();
+    file.rewind()
+        .and_then(|_| file.take(content.len() as u64 + 1).read_to_end(&mut saved))
+        .map_err(|e| format!("Write finished but verification failed: {e}"))?;
+    if saved != content.as_bytes() {
+        return Err(
+            "The saved contents differ from the requested text. Check the file before retrying."
+                .into(),
+        );
+    }
     Ok(format!(
         "Saved {} ({} bytes)",
         path.display(),
@@ -1251,6 +1287,25 @@ pub fn strip_tags(html: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_label_counts_the_exact_verified_bytes() {
+        let path = std::env::temp_dir().join(format!(
+            "twyn-verify-{}-{}.txt",
+            std::process::id(),
+            crate::now()
+        ));
+        let name = path.to_str().unwrap();
+        let content = " é\n";
+        assert!(absent(&path));
+        let label = label("write_file", &json!({"path":name,"content":content}));
+        assert!(label.ends_with("(4 bytes)"));
+        assert!(write_file(name, content).unwrap().ends_with("(4 bytes)"));
+        assert!(!absent(&path));
+        assert_eq!(std::fs::read(&path).unwrap(), content.as_bytes());
+        std::fs::remove_file(&path).unwrap();
+        assert!(absent(&path));
+    }
 
     #[test]
     fn strips_html() {

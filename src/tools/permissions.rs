@@ -266,18 +266,22 @@ pub(crate) fn automatic(name: &str, args: &Value) -> bool {
 
 // Never treat recursive removal, options, expansion or shell expressions as a single file.
 fn single_delete(cmd: &str) -> bool {
+    removal_target(cmd).is_some_and(ordinary_path)
+}
+
+pub(crate) fn removal_target(cmd: &str) -> Option<&str> {
     if !cfg!(unix)
         || !cmd
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b" ./_-".contains(&b))
     {
-        return false;
+        return None;
     }
     let words = cmd.split_ascii_whitespace().collect::<Vec<_>>();
     let ["rm" | "unlink" | "rmdir", path] = words.as_slice() else {
-        return false;
+        return None;
     };
-    !path.starts_with('-') && !matches!(*path, "/" | "." | "..") && ordinary_path(path)
+    (!path.starts_with('-') && !matches!(*path, "/" | "." | "..")).then_some(*path)
 }
 
 fn ordinary_path(name: &str) -> bool {
