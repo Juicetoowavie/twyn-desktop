@@ -58,3 +58,5 @@
 2026-12-21 14:22 | Twyn (desktop, local) | Kept failed requests separate from drafts, filtered hidden ability notes, adjusted the glass edge and made the model list scroll independently.
 2026-12-21 14:22 | Twyn (telemetry, local) | Added optional macOS device-wide GPU readings and kept them separate from app-level performance savings.
 2026-12-21 14:22 | Twyn (tests, local) | Exercised early startup failure, explicit reconnect consent and composer recovery with isolated UI fixtures.
+2026-12-21 14:27 | Twyn (chat, local) | Kept startup errors inline, protected edits during chat loading, retained offline messages and put the composer above the glass hitbox.
+2026-12-21 14:27 | Twyn (tests, local) | Added nonblocking startup and delayed chat-switch checks; verified typing and draft saves in isolated WebKitGTK and Chromium fixtures.

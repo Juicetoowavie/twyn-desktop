@@ -54,7 +54,6 @@ listen("ready", ({ payload }) => {
 listen("setup_error", ({ payload }) => {
   state.engine = { status: "error", stage: "", percent: null, error: payload };
   showEngine();
-  if (!$("#app").hidden) showSetupError();
 });
 
 let showingProblem = false;
@@ -64,7 +63,7 @@ async function showSetupError() {
   try { await setupProblem(state.engine.error); }
   finally { showingProblem = false; }
 }
-$(".status").onclick = showSetupError;
+$(".status").onclick = $("#model-notice button").onclick = showSetupError;
 
 function showEngine() {
   const e = state.engine;
@@ -73,6 +72,8 @@ function showEngine() {
   status.className = `status ${e.status}`;
   status.disabled = e.status !== "error";
   status.title = e.error || "";
+  $("#model-notice").hidden = e.status !== "error";
+  $("#model-notice span").textContent = e.status === "error" ? e.error : "";
   $(".status-text").textContent =
     e.status === "ready" ? "ready" :
     e.status === "error" ? "Model offline · Details" :
@@ -287,8 +288,6 @@ async function enterApp(greet) {
   const chats = await refreshChats();
   if (greet || !chats.length) await newChat();
   else await openChat(chats[0].id);
-  // Model setup can fail before boot() returns and the sidebar becomes visible.
-  showSetupError();
 }
 
 function applyPolicy(boot) {
@@ -460,10 +459,16 @@ async function switchChat(id, match) {
   if (switching) return false;
   switching = true;
   const box = $("#message");
-  box.readOnly = true;
+  const previous = state.chat, draft = box.value;
   try {
     if (!(await saveDraft())) return false;
+    if (previous && box.value !== draft) return false;
     const next = await (id ? invoke("open_chat", {id}) : invoke("new_chat"));
+    // Edits made during a slow load belong to the visible chat.
+    if (state.chat !== previous || (previous && box.value !== draft)) {
+      toast("Kept this chat open because the draft changed.");
+      return false;
+    }
     if (match) {
       const {hit, query, version} = match;
       if (version !== historyVersion) return false;
@@ -475,8 +480,15 @@ async function switchChat(id, match) {
         return false;
       }
     }
-    state.chat = next;
-    box.value = state.chat.draft || "";
+    // On startup, keep anything typed before the first chat was loaded.
+    if (!previous && box.value && next.draft && box.value !== next.draft) {
+      state.chat = id ? await invoke("new_chat") : next;
+      saveDraft();
+    } else {
+      state.chat = next;
+      if (previous || !box.value) box.value = next.draft || "";
+      else saveDraft();
+    }
     show("chat");
     grow();
     return true;
@@ -485,7 +497,6 @@ async function switchChat(id, match) {
     toast(String(e));
     return false;
   } finally {
-    box.readOnly = false;
     switching = false;
   }
 }
@@ -501,10 +512,12 @@ async function openChat(id, match) {
 async function newChat() {
   if (state.running) return toast("Your twyn is still answering. Stop it first.");
   if (!(await switchChat())) return;
-  if (state.boot.lockdown && !state.boot.model) {
+  if (state.engine.status === "error" || (state.boot.lockdown && !state.boot.model)) {
     renderChat();
     refreshChats();
-    return toast("Lockdown is on. Choose an installed model in Settings.", 7000);
+    $("#message").focus();
+    if (state.engine.status !== "error") toast("Lockdown is on. Choose an installed model in Settings.", 7000);
+    return;
   }
   startLive();
   renderChat();
@@ -902,6 +915,11 @@ async function send() {
     return startCompanion();
   }
   if (state.boot.lockdown && !state.boot.model) return toast("Offline. Choose an installed Twyn model or turn off Lockdown in Settings.",7000);
+  if (state.engine.status === "error") {
+    saveDraft();
+    toast("Your message is still here. Open Details to reconnect the model.", 5000);
+    return;
+  }
   box.value = "";
   grow();
   saveDraft();
@@ -947,6 +965,9 @@ function grow() {
 }
 
 $("#composer").onsubmit = (e) => { e.preventDefault(); state.running ? stop() : send(); };
+$("#composer").onclick = e => {
+  if (e.target === e.currentTarget) $("#message").focus();
+};
 $("#message").addEventListener("input", () => {
   grow();
   clearTimeout(draftTimer);

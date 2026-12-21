@@ -8,7 +8,7 @@ const abilities = fs.readFileSync(require.resolve("../ui/abilities.js"),"utf8");
 async function startup() {
   const url = "https://fixture.invalid:5001";
   const reason = `Review ${url}`;
-  const nodes = {"#app":{hidden:true},".status":{},"#message":{value:"follow-up"},".messages":{append:()=>{}}};
+  const nodes = {"#app":{hidden:true},".status":{},"#model-notice button":{},"#message":{value:"follow-up"},".messages":{append:()=>{}}};
   const events = {}, calls = [];
   let consent = false;
   const ui = {
@@ -32,6 +32,8 @@ async function startup() {
   assert.deepEqual(calls,[]);
   await ui.enterApp(false);
   await new Promise(setImmediate);
+  assert.deepEqual(calls,[],"startup must not open a dialog over the composer");
+  await nodes["#model-notice button"].onclick();
   assert.deepEqual(calls,["network_servers"]);
   consent = true;
   await nodes[".status"].onclick();
@@ -41,6 +43,20 @@ async function startup() {
   nodes["#message"].value="";
   ui.restoreMessage("old prompt");
   assert.equal(nodes["#message"].value,"old prompt");
+  ui.state.chat = {id:1};
+  ui.saveDraft = async()=>true;
+  let loaded;
+  ui.invoke=()=>new Promise(resolve=>{loaded=resolve;});
+  vm.runInNewContext("let switching=false;"+section("async function switchChat(", "async function openChat("),ui);
+  ui.toast=()=>{};
+  const opening=ui.switchChat(2);
+  await new Promise(setImmediate);
+  assert.ok(!nodes["#message"].readOnly);
+  nodes["#message"].value="typing while loading";
+  loaded({id:2,draft:"other chat"});
+  assert.equal(await opening,false);
+  assert.equal(ui.state.chat.id,1);
+  assert.equal(nodes["#message"].value,"typing while loading");
 }
 startup().catch(e=>{console.error(e);process.exitCode=1;});
 vm.runInNewContext(fs.readFileSync(require.resolve("../ui/activity.js"), "utf8"), context);
