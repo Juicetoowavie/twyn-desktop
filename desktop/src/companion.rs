@@ -396,7 +396,7 @@ pub fn connect(t: std::sync::Arc<crate::Twyn>, app: tauri::AppHandle) {
                                         break;
                                     }
                                 } else {
-                                    t.answer_ask(key, allow, None);
+                                    t.answer_ask(key, allow);
                                 }
                             } else if let Some(window) = app.get_webview_window("main")
                                 && window.show().is_ok()

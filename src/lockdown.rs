@@ -168,7 +168,6 @@ mod tests {
             &serde_json::json!({
                 "path": home.join("blocked.txt"), "content":"blocked"
             }),
-            None,
             &|_| {},
         )
         .await;

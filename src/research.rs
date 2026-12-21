@@ -129,6 +129,7 @@ impl Evidence {
 pub fn candidate(url: &str) -> Option<String> {
     let parsed = reqwest::Url::parse(url).ok()?;
     if parsed.scheme() != "https"
+        || parsed.path().to_ascii_lowercase().ends_with(".pdf")
         || parsed.port().is_some()
         || !parsed.username().is_empty()
         || parsed.password().is_some()
@@ -220,6 +221,7 @@ mod tests {
             "https://127.0.0.1",
             "https://host.local",
             "https://example.org:9000",
+            "https://example.org/paper.PDF?download=1",
         ] {
             assert!(candidate(url).is_none());
         }

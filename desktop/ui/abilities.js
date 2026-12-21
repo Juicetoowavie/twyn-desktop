@@ -48,8 +48,7 @@ async function renderAbilities() {
       onclick:()=>{previewAbility(tool);changeAbility(name,on?"off":"ask");}},
       toolIcon(icon),title);
     let timer;
-    button.onpointerenter=()=>{timer=setTimeout(()=>previewAbility(tool),250);};
-    button.onpointerleave=()=>clearTimeout(timer);
+    const card=h("div",{class:on?"power on":"power"},button);
     const select=h("select",{"aria-label":`${title} permission`,onchange:e=>changeAbility(name,e.target.value)},
       h("option",{value:"off"},"Off"),h("option",{value:"ask"},"Ask first"),
       name!=="schedule" && h("option",{value:"automatic"},"Automatic"));
@@ -57,9 +56,12 @@ async function renderAbilities() {
     if (paused) {
       button.disabled=select.disabled=true;
       button.title=select.title="Paused in Lockdown";
-      button.onpointerenter=null;
+    } else {
+      card.onpointerenter=()=>{timer=setTimeout(()=>previewAbility(tool),250);};
+      card.onpointerleave=()=>clearTimeout(timer);
     }
-    grid.append(h("div",{class:on?"power on":"power"},button,select));
+    card.append(select);
+    grid.append(card);
   }
   const file=h("input",{type:"file",accept:".md",hidden:true});
   file.onchange=async()=>{

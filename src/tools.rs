@@ -335,19 +335,13 @@ pub enum Activity {
 }
 pub type Report = dyn Fn(Activity) + Send + Sync;
 
-pub async fn call(
-    http: &Client,
-    name: &str,
-    args: &Value,
-    sudo_password: Option<&str>,
-    report: &Report,
-) -> String {
+pub async fn call(http: &Client, name: &str, args: &Value, report: &Report) -> String {
     if let Err(e) = check(name, args) {
         return format!("Error: {e}");
     }
     let out = crate::lockdown::online(async {
         match name {
-            "run_command" => shell(arg(args, "command"), sudo_password, 300).await,
+            "run_command" => shell(arg(args, "command"), 300).await,
             "read_file" => read_path(arg(args, "path")),
             "write_file" => write_file(arg(args, "path"), args["content"].as_str().unwrap_or("")),
             "web_search" => web_search(http, arg(args, "query"), report).await,
@@ -404,17 +398,12 @@ pub fn summary(name: &str, out: &str) -> String {
     first.to_string()
 }
 
-#[cfg(not(windows))]
-pub fn askpass_path() -> PathBuf {
-    crate::engine::data_dir().join("askpass")
-}
-
 /// The shell commands run in, for the model to write commands for.
 pub const SHELL: &str = if cfg!(windows) { "PowerShell" } else { "bash" };
 
 /// On Windows: PowerShell, without a window of its own and without progress bars.
 #[cfg(windows)]
-fn command(cmd: &str, _sudo_password: Option<&str>) -> Command {
+fn command(cmd: &str) -> Command {
     let mut c = Command::new("powershell");
     c.args([
         "-NoProfile",
@@ -431,29 +420,24 @@ fn command(cmd: &str, _sudo_password: Option<&str>) -> Command {
 }
 
 /// Elsewhere: bash, detached from the terminal so nothing can grab the keyboard.
-/// `sudo` gets the password through an askpass helper, or fails fast when there is none.
 #[cfg(not(windows))]
-fn command(cmd: &str, sudo_password: Option<&str>) -> Command {
-    let script = format!(
-        "__p=\"${{TWYN_SUDO_PW-}}\"; unset TWYN_SUDO_PW\n\
-         sudo() {{ if [ -n \"$__p\" ]; then TWYN_SUDO_PW=\"$__p\" SUDO_ASKPASS=\"{}\" command sudo -A \"$@\"; else command sudo -n \"$@\"; fi; }}\n\
-         {{\n{cmd}\n}} 2>&1",
-        askpass_path().display()
-    );
+fn command(cmd: &str) -> Command {
     let mut c = Command::new("bash");
     c.arg("-c")
-        .arg(script)
+        .arg(format!("{{\n{cmd}\n}} 2>&1"))
+        .env_remove("SUDO_ASKPASS")
+        .env_remove("TWYN_SUDO_PW")
         .env("DEBIAN_FRONTEND", "noninteractive")
         .env("TERM", "dumb")
         .env("PAGER", "cat")
         .env("SYSTEMD_PAGER", "");
-    // Only commands that actually call sudo see the password.
-    if let Some(p) = sudo_password.filter(|_| uses_sudo(cmd)) {
-        c.env("TWYN_SUDO_PW", p);
-    }
     #[cfg(unix)]
     unsafe {
         c.pre_exec(|| {
+            #[cfg(target_os = "linux")]
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
             if libc::setsid() == -1 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -463,11 +447,63 @@ fn command(cmd: &str, sudo_password: Option<&str>) -> Command {
     c
 }
 
-/// Whether a command line actually calls `sudo`, so the password goes only where it's needed.
-#[cfg(not(windows))]
-fn uses_sudo(cmd: &str) -> bool {
-    cmd.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
-        .any(|w| w == "sudo")
+/// Never elevate a shell, a user-controlled executable, or arbitrary options.
+/// Only the system authentication agent may prompt. No terminal fallback.
+pub fn admin_request(cmd: &str) -> bool {
+    cmd.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|w| matches!(w, "sudo" | "pkexec" | "doas" | "su" | "runas"))
+}
+
+fn admin_command(cmd: &str) -> Result<Command, String> {
+    let unsupported = "Twyn cannot run this administrator command. Review it in your own terminal. Never enter your password in chat.";
+    if !cfg!(target_os = "linux") || cmd.len() > 512 || cmd.chars().any(char::is_control) {
+        return Err(unsupported.into());
+    }
+    let words: Vec<_> = cmd.split(' ').filter(|s| !s.is_empty()).collect();
+    let program = match words.as_slice() {
+        ["sudo", "id"] | ["sudo", "id", "-u"] => "/usr/bin/id",
+        ["sudo", "apt" | "apt-get", "update"] | ["sudo", "apt" | "apt-get", "-y", "update"] => {
+            if words[1] == "apt" {
+                "/usr/bin/apt"
+            } else {
+                "/usr/bin/apt-get"
+            }
+        }
+        ["sudo", "apt" | "apt-get", "-y", "install", packages @ ..]
+        | ["sudo", "apt" | "apt-get", "install", "-y", packages @ ..]
+            if !packages.is_empty()
+                && packages.iter().all(|s| {
+                    s.starts_with(|c: char| c.is_ascii_alphanumeric())
+                        && !s.ends_with(['-', '+'])
+                        && s.bytes().all(|b| {
+                            b.is_ascii_lowercase() || b.is_ascii_digit() || b".+-".contains(&b)
+                        })
+                }) =>
+        {
+            if words[1] == "apt" {
+                "/usr/bin/apt"
+            } else {
+                "/usr/bin/apt-get"
+            }
+        }
+        _ => return Err(unsupported.into()),
+    };
+    let mut c = Command::new("/usr/bin/pkexec");
+    c.env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        .args(["--disable-internal-agent", program])
+        .args(&words[2..]);
+    #[cfg(unix)]
+    c.process_group(0);
+    Ok(c)
+}
+
+pub(crate) fn check_admin(cmd: &str) -> Result<(), String> {
+    admin_command(cmd)?;
+    if !std::path::Path::new("/usr/bin/pkexec").is_file() {
+        return Err("System authentication is unavailable. Nothing ran.".into());
+    }
+    Ok(())
 }
 
 // A shell often waits for another program. On cancellation, stop its private process
@@ -479,7 +515,7 @@ struct CommandGroup(Option<u32>);
 impl Drop for CommandGroup {
     fn drop(&mut self) {
         if let Some(pid) = self.0 {
-            // SAFETY: setsid succeeded in the child, making its PID its process group.
+            // Both execution paths create a private group with the child's PID.
             unsafe {
                 libc::killpg(pid as libc::pid_t, libc::SIGKILL);
             }
@@ -487,17 +523,26 @@ impl Drop for CommandGroup {
     }
 }
 
-async fn shell(cmd: &str, sudo_password: Option<&str>, secs: u64) -> Result<String, String> {
+async fn shell(cmd: &str, secs: u64) -> Result<String, String> {
     crate::lockdown::require_online().map_err(|e| e.to_string())?;
     if cmd.is_empty() {
         return Err("Empty command".into());
     }
-    let mut c = command(cmd, sudo_password);
-    c.current_dir(dirs::home_dir().unwrap_or_default())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
+    let admin = admin_request(cmd);
+    let mut c = if admin {
+        admin_command(cmd)?
+    } else {
+        command(cmd)
+    };
+    c.current_dir(if admin {
+        PathBuf::from("/")
+    } else {
+        dirs::home_dir().unwrap_or_default()
+    })
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .kill_on_drop(true);
     let mut child = c.spawn().map_err(|e| e.to_string())?;
     #[cfg(unix)]
     let mut group = CommandGroup(child.id());
@@ -524,6 +569,9 @@ async fn shell(cmd: &str, sudo_password: Option<&str>, secs: u64) -> Result<Stri
         Ok(Ok(status)) => {
             let text = String::from_utf8_lossy(&buf).to_string();
             let code = status.code().unwrap_or(-1);
+            if admin && matches!(code, 126 | 127) {
+                return Err("System authorization cancelled or unavailable.".into());
+            }
             Ok(if code == 0 {
                 text
             } else {
@@ -622,6 +670,24 @@ async fn get_text(http: &Client, url: &str) -> Result<String, String> {
     if !r.status().is_success() {
         return Err(format!("HTTP {}", r.status()));
     }
+    let mime = r
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if !(mime.is_empty()
+        || mime.starts_with("text/")
+        || mime.ends_with("+xml")
+        || mime.ends_with("+json")
+        || matches!(mime.as_str(), "application/json" | "application/xml"))
+    {
+        return Err("Skipped a non-text download.".into());
+    }
     let mut body = Vec::new();
     while let Some(chunk) = r.chunk().await.map_err(|e| e.to_string())? {
         body.extend_from_slice(&chunk);
@@ -629,7 +695,22 @@ async fn get_text(http: &Client, url: &str) -> Result<String, String> {
             break;
         }
     }
-    Ok(String::from_utf8_lossy(&body).to_string())
+    web_text(&body)
+}
+
+fn web_text(body: &[u8]) -> Result<String, String> {
+    if body.starts_with(b"%PDF-") || body.iter().any(|b| matches!(b,0..=8|14..=31|127)) {
+        return Err("Skipped binary content.".into());
+    }
+    Ok(String::from_utf8_lossy(body).into_owned())
+}
+
+#[test]
+fn binary_downloads_are_not_page_reads() {
+    assert!(web_text(b"%PDF-1.7\n").is_err());
+    assert!(web_text(b"abc\0abc").is_err());
+    assert!(web_text(b"abc\x1b[0m").is_err());
+    assert_eq!(web_text(b"<p>Text</p>\n").unwrap(), "<p>Text</p>\n");
 }
 
 fn enc(q: &str) -> String {
@@ -1166,10 +1247,38 @@ mod tests {
 
     #[tokio::test]
     async fn shell_reports_exit_code_and_sudo_fails_fast() {
-        let out = shell("echo hi; exit 3", None, 10).await.unwrap();
+        let out = shell("echo hi; exit 3", 10).await.unwrap();
         assert!(out.contains("hi") && out.contains("exit code 3"));
-        let out = shell("sudo -k true", None, 10).await.unwrap();
-        assert!(!out.contains("Timed out"));
+        for cmd in [
+            "sudo -k true",
+            "sudo bash",
+            "sudo id; echo hi",
+            "sudo apt -y install -o",
+            "sudo apt -y install ./x.deb",
+            "sudo apt -y install a-",
+            "sudo id\nid",
+            "pkexec id",
+        ] {
+            assert!(shell(cmd, 10).await.is_err());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let c = admin_command("sudo apt -y install curl").unwrap();
+            assert_eq!(c.as_std().get_program(), "/usr/bin/pkexec");
+            assert!(c.as_std().get_args().eq([
+                "--disable-internal-agent",
+                "/usr/bin/apt",
+                "-y",
+                "install",
+                "curl"
+            ]));
+            assert!(
+                shell("grep NoNewPrivs /proc/self/status", 10)
+                    .await
+                    .unwrap()
+                    .contains('1')
+            );
+        }
     }
 
     #[test]
@@ -1227,7 +1336,7 @@ async fn live_search() {
         "was Marie Curie a chemist",
         "twyn.chat",
     ] {
-        let out = call(&http, "web_search", &json!({"query": q}), None, &|_| {}).await;
+        let out = call(&http, "web_search", &json!({"query": q}), &|_| {}).await;
         println!("== {q}\n{out}\n-- trail: {}\n", summary("web_search", &out));
         assert!(!out.starts_with("Error"));
     }

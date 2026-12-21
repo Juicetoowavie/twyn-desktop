@@ -50,10 +50,16 @@ pub fn open() -> Result<Connection> {
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
-        // Helper that hands sudo the password typed in Twyn, without it touching the terminal.
-        let askpass = crate::tools::askpass_path();
-        std::fs::write(&askpass, "#!/bin/sh\nprintf '%s\\n' \"$TWYN_SUDO_PW\"\n")?;
-        std::fs::set_permissions(&askpass, std::fs::Permissions::from_mode(0o700))?;
+        // Retire only the exact helper created by earlier versions.
+        let old = root.join("askpass");
+        if old
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() < 100)
+            && std::fs::read_to_string(&old).as_deref().ok()
+                == Some("#!/bin/sh\nprintf '%s\\n' \"$TWYN_SUDO_PW\"\n")
+        {
+            std::fs::remove_file(old)?;
+        }
     }
     let db = Connection::open(root.join("chats.sqlite3"))?;
     // Both apps may have it open; wait briefly rather than fail when the other is writing.

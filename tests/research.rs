@@ -122,7 +122,7 @@ async fn research_requests() {
                 local::Update::Ask { reply, label, .. } => {
                     assert!(label.contains("source.example"));
                     approvals += 1;
-                    reply.send(None).unwrap();
+                    reply.send(false).unwrap();
                 }
                 _ => {}
             }

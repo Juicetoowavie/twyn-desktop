@@ -48,6 +48,7 @@ function showActivity(row, lines, running, host = "") {
   const active = running && last.startsWith("› ");
   const [icon, doing, done] = actionFor(starts.at(-1)?.slice(2) || last.slice(2));
   let title = starts.length > 1 ? `${starts.length} actions` : done;
+  if (last.startsWith("✓ Research: ")) title = last.slice(2);
   if (last.startsWith("› ")) title = "Action interrupted";
   if (errors.length) {
     title = errors.at(-1).startsWith("✗ Declined:") ? "Permission declined" : "Action needs attention";

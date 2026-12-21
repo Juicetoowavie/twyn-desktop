@@ -350,8 +350,8 @@ fn new_chat(t: State<'_, Arc<Twyn>>) -> Res<store::Chat> {
 
 /// The twyn opens a fresh chat in its own words.
 #[tauri::command]
-fn greet(app: AppHandle, t: State<'_, Arc<Twyn>>, chat: i64) -> Res<()> {
-    t.send(&app, chat, None).map_err(text)
+fn greet(app: AppHandle, t: State<'_, Arc<Twyn>>, chat: i64, turn: u64) -> Res<()> {
+    t.send(&app, chat, None, turn).map_err(text)
 }
 
 #[tauri::command]
@@ -360,11 +360,11 @@ fn delete_chat(t: State<'_, Arc<Twyn>>, id: i64) -> Res<()> {
 }
 
 #[tauri::command]
-fn send(app: AppHandle, t: State<'_, Arc<Twyn>>, chat: i64, message: String) -> Res<()> {
+fn send(app: AppHandle, t: State<'_, Arc<Twyn>>, chat: i64, message: String, turn: u64) -> Res<()> {
     if message.trim().is_empty() {
         return Ok(());
     }
-    t.send(&app, chat, Some(message)).map_err(text)
+    t.send(&app, chat, Some(message), turn).map_err(text)
 }
 
 #[tauri::command]
@@ -373,8 +373,8 @@ fn stop(t: State<'_, Arc<Twyn>>) {
 }
 
 #[tauri::command]
-fn answer(t: State<'_, Arc<Twyn>>, id: u64, approve: bool, password: Option<String>) {
-    t.answer_ask(id, approve, password);
+fn answer(t: State<'_, Arc<Twyn>>, id: u64, approve: bool) {
+    t.answer_ask(id, approve);
 }
 
 #[tauri::command]

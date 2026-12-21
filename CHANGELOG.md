@@ -9,6 +9,7 @@ Newest release first. Twyn shows these notes in Settings → What's new.
 - Lockdown: use an installed Twyn model offline. Online tools, file access by tools, commands, routines, updates and Worldpapers pause until you turn it off.
 - Replies now format headings, lists and code. A short notice tells you when Twyn saves a new fact to Me.
 - Review what a command can do before approving it. Optional Auto mode applies to the selected model and can overwrite files. Keep backups.
+- Twyn no longer asks for or stores your computer password. On Linux, supported administrator commands use the system authentication dialog after your approval. Other administrator commands must be reviewed separately in your own terminal.
 - A short update tour shows what changed. Tap twice to skip or replay it from Settings.
 
 Good to know:

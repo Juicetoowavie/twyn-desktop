@@ -1087,9 +1087,7 @@ fn chat(f: &mut Frame, area: Rect, app: &App, i: usize) {
         let at_end = scroll + shown >= total;
         let mut hint: Vec<Span> = vec![];
         if ask.sudo {
-            hint.push("password: ".fg(th().warn));
-            hint.push("•".repeat(ask.password.chars().count()).fg(th().text));
-            hint.push(" · ".fg(th().dim));
+            hint.push("System authentication only · ".fg(th().warn));
         }
         hint.push(if at_end {
             "Enter allow".fg(th().accent).bold()

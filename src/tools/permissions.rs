@@ -24,7 +24,7 @@ impl Risk {
             Self::Internet => "uses the internet",
             Self::Unknown => "unknown",
             Self::Deletes => "deletes things",
-            Self::Password => "needs your password",
+            Self::Password => "administrator access · system prompt only",
         }
     }
 }

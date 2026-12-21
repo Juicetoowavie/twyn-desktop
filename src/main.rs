@@ -136,8 +136,7 @@ impl Browse {
 pub struct Ask {
     label: String,
     sudo: bool,
-    reply: oneshot::Sender<Option<String>>,
-    password: String,
+    reply: oneshot::Sender<bool>,
     /// Lines the wrapped label takes, lines visible at once, and how far it is scrolled.
     /// Filled in while drawing, so the keyboard handler knows when the whole command was seen.
     lines: std::cell::Cell<u16>,
@@ -265,7 +264,6 @@ pub struct App {
     run: Option<Run>,
     status: String,
     scroll: u16,
-    sudo_password: Option<String>,
     hw: hardware::Hardware,
     engine: Option<engine::Server>,
     setup: Option<Setup>,
@@ -328,7 +326,6 @@ fn load(db: Connection) -> Result<App> {
         run: None,
         status: String::new(),
         scroll: 0,
-        sudo_password: None,
         hw,
         engine: None,
         setup: None,
@@ -1021,13 +1018,10 @@ impl App {
                     sudo,
                     reply,
                 } => {
-                    // Reuse a password the user already typed this session.
-                    let sudo = sudo && self.sudo_password.is_none();
                     run.ask = Some(Ask {
                         label: format!("{} · {}\n{label}", explanation.level, explanation.summary),
                         sudo,
                         reply,
-                        password: String::new(),
                         lines: 0.into(),
                         shown: 0.into(),
                         scroll: 0.into(),
@@ -1113,7 +1107,6 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
             app.settings.lock_confirm = None;
             app.settings.auto_check = None;
             app.routines = Default::default();
-            app.sudo_password = None;
             app.onboard = None;
             if matches!(app.screen, Screen::Onboard | Screen::Models { .. }) {
                 app.go_home()?;
@@ -1708,21 +1701,11 @@ fn chat_key(app: &mut App, http: &reqwest::Client, key: K, ctrl: bool, i: usize)
                         return Ok(());
                     }
                     let ask = r.ask.take().unwrap();
-                    let pw = if ask.sudo {
-                        app.sudo_password = Some(ask.password.clone());
-                        ask.password
-                    } else {
-                        app.sudo_password.clone().unwrap_or_default()
-                    };
-                    let _ = ask.reply.send(Some(pw));
+                    let _ = ask.reply.send(true);
                 }
                 K::Esc => {
-                    let _ = r.ask.take().unwrap().reply.send(None);
+                    let _ = r.ask.take().unwrap().reply.send(false);
                 }
-                K::Backspace if ask.sudo => {
-                    ask.password.pop();
-                }
-                K::Char(ch) if ask.sudo && !ctrl => ask.password.push(ch),
                 _ => {}
             }
         } else if key == K::Esc {

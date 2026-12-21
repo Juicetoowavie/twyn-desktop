@@ -97,6 +97,8 @@ Twyn reads files and lists folders without asking, except private places such as
 
 **Auto mode** in Settings lets the selected model write ordinary files and run a limited set of simple commands without asking. This can overwrite or delete files. Administrator commands, complex shell commands and private file requests still need approval. Changing models turns auto mode off until you confirm again.
 
+**Administrator access:** Never type a computer password into Twyn. On Linux, review the exact command and approve it once. Twyn starts `/usr/bin/pkexec` directly for `sudo id`, `sudo id -u`, APT index updates and `apt` or `apt-get` installs with `-y` and plain package names. Your desktop's authentication agent handles any password prompt. Check the program and arguments in that dialog before authenticating. Other administrator commands, missing authentication agents and unattended `twyn ask --yes` requests cannot use this path. Approving an installation allows packages to run code as root.
+
 ## Where Twyn keeps things
 
 | System | Folder |

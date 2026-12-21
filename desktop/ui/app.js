@@ -23,6 +23,7 @@ const state = {
   boot: null,
   chat: null, // the open chat: {id, title, turns: [[said, reply]]}
   running: false,
+  turn: 0,
   live: null, // streamed prose and tool events stay separate
   pending: "", // what the user just sent, shown until the reply is saved
   engine: { status: "idle", stage: "", percent: null, error: "" },
@@ -284,8 +285,9 @@ function applyPolicy(boot) {
 $("#lockdown-status").onclick = () => openPage("settings");
 
 async function changeLockdown(on) {
+  const served = /^(tabbyapi|ollama|lmstudio):/i.test(state.boot.model);
   const message = on
-    ? "Only installed Twyn models and engines can run. Web search, Worldpapers, other model servers, downloads, updates, file and terminal tools, and routines will pause."
+    ? (served ? "Your current model server will disconnect from Twyn. Chat will need an installed Twyn model and engine. " : "Only installed Twyn models and engines can run. ")+"Web search, Worldpapers, other model servers, downloads, updates, file and terminal tools, and routines will pause."
     : "Twyn can access the network again. Saved tools, routines, and update preferences will resume.";
   if (!await confirmDialog(`Turn ${on ? "on" : "off"} Lockdown?`,
       `${message} This applies to both apps and stops current work.`, on ? "Go offline" : "Turn off")) return;
@@ -296,7 +298,6 @@ async function changeLockdown(on) {
 listen("lockdown_changed", async ({ payload }) => {
   if (!state.boot || $("#app").hidden) return location.reload();
   state.boot.lockdown = payload;
-  $("#ask-password").value = "";
   if (state.ask) closeAsk();
   if (state.running) {
     const pending = state.pending;
@@ -373,7 +374,7 @@ async function newChat() {
   renderChat();
   refreshChats();
   $("#message").focus();
-  try { await invoke("greet", { chat: state.chat.id }); }
+  try { await invoke("greet", { chat: state.chat.id, turn: state.turn }); }
   catch (e) { dropLive(); finishRun(); toast(String(e)); }
 }
 
@@ -442,11 +443,12 @@ function fillWaking(el) {
 }
 
 function startLive() {
+  state.turn++;
   clearMemoryNote();
   clearTimeout(abilityPreview);
   state.running = true;
   state.body?.busy(true);
-  state.live = { text: "", lines: [], host: "", waiting: false };
+  state.live = { text: "", lines: [], host: "", waiting: false, firstText: 0 };
   if (awake()) act("thinking", "thinking…");
   else resting();
   setComposer();
@@ -583,10 +585,10 @@ function showMemoryNote() {
   clearTimeout(memoryFade);
   clearTimeout(memoryClear);
   const note = $("#memory-note");
-  note.textContent = `${$(".twyn-name").textContent || "Twyn"} will remember that`;
+  note.textContent = `${$(".twyn-name").textContent || "Twyn"} saved a memory to Me`;
   note.classList.add("visible");
-  memoryFade = setTimeout(() => note.classList.remove("visible"), 2600);
-  memoryClear = setTimeout(clearMemoryNote, 5100);
+  memoryFade = setTimeout(() => note.classList.remove("visible"), 4000);
+  memoryClear = setTimeout(clearMemoryNote, 6500);
 }
 
 listen("memory_saved", ({payload}) => {
@@ -595,13 +597,19 @@ listen("memory_saved", ({payload}) => {
   showMemoryNote();
 });
 
-listen("hud_chat_saved", async ({payload:id}) => {
+listen("hud_chat_saved", async ({payload:{id,memory}}) => {
   await refreshChats();
+  if (state.chat?.id !== id) {
+    $(".chat-list").scrollTop = 0;
+    toast("HUD chat saved in Recent");
+    return;
+  }
   if (state.chat?.id !== id || state.running) return;
   const saved = await invoke("open_chat", {id}).catch(()=>null);
   if (!saved || state.chat?.id !== id || state.running) return;
   state.chat = saved;
   renderChat();
+  if (memory) showMemoryNote();
 });
 
 listen("world_approval", ({payload}) => {
@@ -616,17 +624,18 @@ listen("world_approval", ({payload}) => {
 
 listen("run", ({ payload }) => {
   const { chat, event } = payload;
+  if (!state.running || payload.turn !== state.turn) return;
   if (!state.chat || chat !== state.chat.id) {
     if (event.kind === "done" || event.kind === "failed") { state.running = false; state.live = null; setComposer(); refreshChats(); }
     return;
   }
-  if (!state.live) startLive();
   switch (event.kind) {
     case "waiting": state.live.waiting = true; resting(); updateLive(); break;
     case "reply":
+      if (!state.live.firstText && event.text.trim()) state.live.firstText = performance.now();
       if (event.text.trim()) { state.body?.speak(); act("idle", ""); }
       state.live.waiting = false; state.live.text += event.text; updateLive(); break;
-    case "clear": state.live.text = ""; act("thinking", "thinking…"); updateLive(); break;
+    case "clear": state.live.text = ""; state.live.firstText = 0; act("thinking", "thinking…"); updateLive(); break;
     case "step":
       state.live.lines.push(event.line);
       state.live.host = "";
@@ -674,7 +683,12 @@ function finishRun() {
 async function send() {
   const box = $("#message");
   const text = box.value.trim();
-  if (!text || state.running || !state.chat) return;
+  if (!text || !state.chat) return;
+  if (["/abilities", "/skills", "/debug"].includes(text.toLowerCase())) {
+    box.value = ""; grow();
+    return openDrawer(text.toLowerCase()==="/skills"?"abilities":text.toLowerCase().slice(1));
+  }
+  if (state.running) return;
   if (/^\/lockdown(?:\s|$)/i.test(text)) {
     const arg = text.slice(9).trim().toLowerCase();
     if (!["", "on", "off", "status"].includes(arg)) return toast("Usage: /lockdown [on|off|status]");
@@ -683,11 +697,11 @@ async function send() {
     if (arg === "status" || arg === (locked ? "on" : "off")) return toast(`Lockdown is ${locked ? "on" : "off"}`);
     return changeLockdown(!locked);
   }
-  if (["/abilities", "/skills", "/debug", "/desktop"].includes(text.toLowerCase())) {
+  if (text.toLowerCase()==="/desktop") {
     box.value = ""; grow();
-    if (text.toLowerCase() === "/desktop") return startCompanion();
-    return openDrawer(text.toLowerCase()==="/skills"?"abilities":text.toLowerCase().slice(1));
+    return startCompanion();
   }
+  if (state.boot.lockdown && !state.boot.model) return toast("Offline. Choose an installed Twyn model or turn off Lockdown in Settings.",7000);
   box.value = "";
   grow();
   state.pending = text;
@@ -695,16 +709,21 @@ async function send() {
   const list = $(".messages");
   list.append(userMsg(text, true), liveMsg());
   list.scrollTop = list.scrollHeight;
-  try { await invoke("send", { chat: state.chat.id, message: text }); }
+  try { await invoke("send", { chat: state.chat.id, message: text, turn: state.turn }); }
   catch (e) { dropLive(); state.pending = ""; finishRun(); box.value = text; toast(String(e)); }
 }
 
 async function stop() {
-  await invoke("stop");
-  const said = state.pending;
+  if (!state.running || state.stopping) return;
+  state.stopping = true;
+  try { await invoke("stop"); }
+  catch(e) { return toast(String(e)); }
+  finally { state.stopping = false; }
+  if (!state.running) return;
   dropLive();
   finishRun();
-  if (said) $("#message").value = said;
+  $("#message").focus();
+  toast("Reply stopped");
 }
 
 function setComposer() {
@@ -723,7 +742,8 @@ function grow() {
 $("#composer").onsubmit = (e) => { e.preventDefault(); state.running ? stop() : send(); };
 $("#message").addEventListener("input", grow);
 $("#message").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!state.running) send(); }
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+  if (e.key === "Escape" && !e.repeat && state.running && !state.ask && drawer.inert) stop();
 });
 $("#new-chat").onclick = () => newChat();
 
@@ -775,11 +795,10 @@ function askApproval(ev) {
   $("#ask .small").replaceChildren(toolIcon(actionFor(ev.label)[0]), "your twyn asks first");
   state.ask = { kind: "ask", id: ev.id };
   $(".ask-label").textContent = ev.label;
-  $("#ask-password").hidden = !ev.password;
-  $("#ask-password").value = "";
-  $("#ask-yes").textContent = "Allow";
+  if (ev.password) $("#ask-summary").append(" · Only authenticate in the system dialog. Never type your password into Twyn.");
+  $("#ask-yes").textContent = ev.password ? "Continue to system" : "Allow once";
   $("#ask").hidden = false;
-  (ev.password ? $("#ask-password") : $("#ask-no")).focus();
+  $("#ask-no").focus();
 }
 
 function askRoutine(ev) {
@@ -789,7 +808,6 @@ function askRoutine(ev) {
   state.ask = { kind: "routine", id: ev.id };
   $("#ask .small").replaceChildren(toolIcon("clock"), "set up a routine?");
   $(".ask-label").textContent = `${ev.message}\n\nWhen: ${ev.when}\nDoes: ${ev.action}\n\nRoutines run while Twyn is open.`;
-  $("#ask-password").hidden = true;
   $("#ask-yes").textContent = "Save routine";
   $("#ask").hidden = false;
   $("#ask-yes").focus();
@@ -800,7 +818,7 @@ async function reply(approve) {
   if (!a) return;
   closeAsk();
   if (state.running) act("thinking", "thinking…");
-  if (a.kind === "ask") await invoke("answer", { id: a.id, approve, password: $("#ask-password").value || null });
+  if (a.kind === "ask") await invoke("answer", { id: a.id, approve });
   else {
     const saved = await invoke("answer_routine", { id: a.id, approve }).catch((e) => toast(String(e)));
     if (saved) toast("Routine saved");
@@ -1354,8 +1372,11 @@ function renderDebug(d) {
   if (e) {
     parts.push(gauge("CTX", pct(d.context_used, e.context), `${(d.context_used ?? 0).toLocaleString("en-US").replace(/,/g, " ")} / ${e.context} tok`));
     const speed = last.predicted_per_second, cached = last.cache_n;
+    const elapsed = state.live?.firstText ? (performance.now()-state.live.firstText)/1000 : 0;
+    const rate = elapsed > .25 ? `${fix(Array.from(state.live.text).length / elapsed,0)} chars/s`
+      : speed ? `${fix(speed)} tok/s` : d.running ? "Waiting for text" : "— tok/s";
     parts.push(note([
-      speed ? `${fix(speed)} tok/s` : "— tok/s",
+      rate,
       cached != null ? `${cached} cached` : null,
       d.first_word_ms != null ? `first word ${fix(d.first_word_ms / 1000, 2)}s` : null,
     ].filter(Boolean).join("  ·  ")));

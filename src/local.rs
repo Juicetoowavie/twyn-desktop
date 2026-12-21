@@ -193,6 +193,7 @@ fn system_prompt(fresh: bool) -> String {
          Today is {today}. Your own knowledge is older than that, so for facts about the outside world that may have changed \
          (who holds an office now, prices, news) call web_search and trust its results over your memory.\n\
          Computer: {os}, user {user}, home {home}. Commands run in {shell}.{pm}\n\
+         Never request a password or a credential in chat or in a command. Only the operating system may authenticate administrator actions. Never work around a denied or unsupported action.\n\
          Write plain text. Never use emojis or em dashes. Prefer commas and short sentences.\n\
          You have tools. When a request involves this computer, its files, or the internet, call a tool instead of guessing or explaining how. \
          For weather, fetch_url https://wttr.in/<city>?format=3.\n\
@@ -627,12 +628,12 @@ pub enum Update {
         phase: Phase,
     },
     Step(String),
-    /// Ask the user before a risky action. Reply None = denied, Some(password or "") = allowed.
+    /// One approval for this exact request. A dropped sender denies it.
     Ask {
         label: String,
         explanation: tools::Explained,
         sudo: bool,
-        reply: oneshot::Sender<Option<String>>,
+        reply: oneshot::Sender<bool>,
     },
     Done(Result<()>),
 }
@@ -1090,7 +1091,25 @@ fn finish_calls(parts: Vec<(String, String, String)>) -> Vec<Value> {
 pub fn personal(msg: &str) -> bool {
     let msg = msg.trim().to_lowercase().replace('’', "'");
     let m = format!(" {} ", msg.trim_matches(|c: char| !c.is_alphanumeric()));
-    if m.contains(" don't remember ") || m.contains(" do not remember ") {
+    if [
+        " don't remember ",
+        " do not remember ",
+        " don't save ",
+        " do not save ",
+        " this chat only ",
+        " only in this chat ",
+        " this conversation only ",
+        " only in this conversation ",
+        " for this chat ",
+        " for this conversation ",
+        " password ",
+        " passphrase ",
+        " api key ",
+        " recovery phrase ",
+    ]
+    .iter()
+    .any(|p| m.contains(p))
+    {
         return false;
     }
     if m.starts_with(" remember ") || m.starts_with(" please remember ") {
@@ -1199,6 +1218,8 @@ fn personal_messages() {
     assert!(personal("im sam and i love hiking"));
     assert!(personal("My dog is called Rex"));
     assert!(!personal("what's the weather in Chicago"));
+    assert!(!personal("Remember my code word for this chat only."));
+    assert!(!personal("My password is private"));
 }
 
 #[test]
@@ -1346,8 +1367,24 @@ pub async fn agent(
     let mut stuck = 0;
     // A question that must be looked up is looked up first, rather than answered from
     // memory and taken back. (The request is ours to shape; the saved chat keeps the words.)
-    let must_look = wants_lookup(&asked)
-        && !discussed(&messages, &asked)
+    let lower = asked.trim().to_lowercase();
+    let explicit_search = [
+        "search the web ",
+        "search online ",
+        "research ",
+        "look up ",
+        "web search ",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix));
+    let repeat_deep = depth == crate::research::Depth::Deep
+        && messages
+            .iter()
+            .rev()
+            .skip(1)
+            .any(|m| m["role"] == "user" && m["content"] == asked);
+    let must_look = (explicit_search
+        || (wants_lookup(&asked) && (!discussed(&messages, &asked) || repeat_deep)))
         && crate::abilities::enabled(if asked.split_whitespace().any(|w| w.starts_with("http")) {
             "fetch_url"
         } else {
@@ -1415,6 +1452,7 @@ pub async fn agent(
         }
         if calls.is_empty() {
             if step == 0
+                && !must_look
                 && previous.iter().any(|p| repeats(&text, p))
                 && !asked.to_lowercase().starts_with("repeat ")
             {
@@ -1515,6 +1553,11 @@ pub async fn agent(
             let args = &call["function"]["arguments"];
             let (mut out, mut ok) =
                 run_call(&http, name, args, tx, &mut seen, &mut read_files, &asked).await?;
+            if ok && name == "web_search" && depth == crate::research::Depth::Quick {
+                let urls = std::mem::take(&mut *seen.urls.lock().unwrap());
+                evidence_log.select(urls, tools::arg(args, "query"), 0);
+                tx.send(Update::Step(format!("✓ Research: quick · searches: {} · {} unique HTTPS results · 0 automatic pages read",seen.queries.len(),evidence_log.count())))?;
+            }
             // The opening round seeds two perspectives. Subsequent queries
             // come from the agent after it has compared the actual evidence.
             if ok && name == "web_search" && (!researched || depth == crate::research::Depth::Deep)
@@ -1583,7 +1626,10 @@ pub async fn agent(
                             evidence_log.count(),
                             evidence_log.read
                         );
-                        tx.send(Update::Step(format!("✓ Research: {stats}")))?;
+                        tx.send(Update::Step(format!(
+                            "✓ Research: {} · {stats}",
+                            depth.name()
+                        )))?;
                         let budget = (at.context as usize).clamp(1800, 8500);
                         let mut material = evidence.join("\n");
                         material.push('\n');
@@ -1601,7 +1647,7 @@ pub async fn agent(
             }
             // A refusal ends the whole batch. Never ask a model to decide
             // whether it should retry a declined operation another way.
-            if !ok && out == DECLINED {
+            if !ok && (out == DECLINED || out.starts_with(ADMIN_STOP)) {
                 tx.send(Update::Clear)?;
                 tx.send(Update::Text(out))?;
                 return Ok(());
@@ -1786,6 +1832,7 @@ fn short(s: &str, max: usize) -> String {
 /// Ids for tool events, unique for the life of the process.
 static NEXT_TOOL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 const DECLINED: &str = "I stopped. I didn’t run the action you declined.";
+const ADMIN_STOP: &str = "Administrator action stopped: ";
 
 #[derive(Default)]
 struct CallHistory {
@@ -1869,8 +1916,11 @@ async fn run_call(
         };
     }
     let label = tools::label(name, args);
-    let mut password = None;
-    let ask = crate::abilities::mode(name) == crate::abilities::Mode::Ask;
+    let sudo = name == "run_command" && tools::admin_request(tools::arg(args, "command"));
+    if sudo && let Err(reason) = tools::check_admin(tools::arg(args, "command")) {
+        return Ok((format!("{ADMIN_STOP}{reason}"), false));
+    }
+    let ask = sudo || crate::abilities::mode(name) == crate::abilities::Mode::Ask;
     let needs = ask || tools::needs_approval(name, args, *read_files);
     let automatic = needs && !ask && tools::auto() && tools::automatic(name, args);
     if needs && !automatic {
@@ -1878,15 +1928,12 @@ async fn run_call(
         tx.send(Update::Ask {
             label: label.clone(),
             explanation: tools::explain(name, args),
-            sudo: tools::arg(args, "command").contains("sudo"),
+            sudo,
             reply,
         })?;
-        match answer.await.ok().flatten() {
-            Some(pw) => password = Some(pw).filter(|p| !p.is_empty()),
-            None => {
-                tx.send(Update::Step(format!("✗ Declined: {label}")))?;
-                return Ok((DECLINED.into(), false));
-            }
+        if !answer.await.unwrap_or(false) {
+            tx.send(Update::Step(format!("✗ Declined: {label}")))?;
+            return Ok((DECLINED.into(), false));
         }
     }
     if name == "remember" {
@@ -1937,14 +1984,14 @@ async fn run_call(
     let out = if seen.research_page.is_some() && name == "fetch_url" {
         let work = async {
             let reader = crate::research::reader(tools::arg(args, "url")).await?;
-            Ok::<_, anyhow::Error>(tools::call(&reader, name, args, None, &report).await)
+            Ok::<_, anyhow::Error>(tools::call(&reader, name, args, &report).await)
         };
         match tokio::time::timeout(Duration::from_secs(9), crate::lockdown::online(work)).await {
             Ok(Ok(Ok(text))) => passage.lock().unwrap().take().unwrap_or(text),
             _ => "Error: Could not safely read this search result in time.".into(),
         }
     } else {
-        tools::call(http, name, args, password.as_deref(), &report).await
+        tools::call(http, name, args, &report).await
     };
     let first_line: String = tools::summary(name, &out).chars().take(110).collect();
     let ok = !out.starts_with("Error:") && !out.contains("[exit code ");
@@ -1956,6 +2003,9 @@ async fn run_call(
         "{} {first_line}",
         if ok { "✓" } else { "✗" }
     )))?;
+    if sudo && !ok {
+        return Ok((format!("{ADMIN_STOP}{out}"), false));
+    }
     Ok((out, ok))
 }
 
@@ -2165,7 +2215,7 @@ async fn live_multi_tool() {
         match u {
             Update::Text(t) | Update::Step(t) => text += &format!("{t}\n"),
             Update::Ask { reply, .. } => {
-                let _ = reply.send(Some(String::new()));
+                let _ = reply.send(true);
             }
             Update::Clear => text.clear(),
             _ => {}
@@ -2232,7 +2282,7 @@ async fn live_regressions() {
                 Update::Clear => out.clear(),
                 Update::Step(s) => out += &format!("\n{s}\n"),
                 Update::Ask { reply, .. } => {
-                    let _ = reply.send(Some(String::new()));
+                    let _ = reply.send(true);
                 }
                 _ => {}
             }
@@ -2273,6 +2323,43 @@ fn unsure_openings_stay_hidden() {
     let mut shown = 0;
     reveal(&answer, &mut shown, Show::Never, true, &tx).unwrap();
     assert_eq!(seen(&mut rx), "");
+}
+
+#[tokio::test]
+async fn declining_or_dropping_a_command_does_not_start_it() {
+    for drop_request in [true, false] {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
+            run_call(
+                &client().unwrap(),
+                "run_command",
+                &json!({"command":"df -h /"}),
+                &tx,
+                &mut Default::default(),
+                &mut false,
+                "Run df -h /",
+            )
+            .await
+            .unwrap()
+        });
+        let Some(Update::Ask {
+            reply, label, sudo, ..
+        }) = rx.recv().await
+        else {
+            panic!("missing approval")
+        };
+        assert_eq!(label, "Run: df -h /");
+        assert!(!sudo);
+        if drop_request {
+            drop(reply)
+        } else {
+            reply.send(false).unwrap()
+        }
+        assert_eq!(task.await.unwrap(), (DECLINED.to_string(), false));
+        while let Some(event) = rx.recv().await {
+            assert!(matches!(event, Update::Step(_)))
+        }
+    }
 }
 
 #[tokio::test]

@@ -28,7 +28,7 @@ pub fn lockdown(args: &[String]) -> Result<()> {
 
 const HELP: &str = "usage: twyn ask [--yes] [--model ID] [--verbose] [QUESTION]
   Without QUESTION, reads one question per line from stdin as one conversation.
-  --yes      approve every command and file write (no sudo password)
+  --yes      approve ordinary commands and writes; administrator actions are refused
   --model    use this installed model instead of the one chosen in the app
   --verbose  also print what is sent to and received from the model";
 
@@ -198,14 +198,15 @@ async fn turn(
                 label,
                 explanation,
                 reply,
-                ..
+                sudo,
             } => {
+                let yes = yes && !sudo;
                 println!("{} · {}", explanation.level, explanation.summary);
                 println!(
                     "\n      ? {label} → {}",
                     if yes { "approved" } else { "declined" }
                 );
-                let _ = reply.send(yes.then(String::new));
+                let _ = reply.send(yes);
             }
             Update::Routine(p, reply) => {
                 let ok = if yes {

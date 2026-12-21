@@ -35,13 +35,11 @@ pub struct Twyn {
     endpoint: watch::Sender<Option<local::Endpoint>>,
     setup: Mutex<Option<JoinHandle<()>>>,
     /// The chat being answered, and the task answering it.
-    run: Mutex<Option<(i64, JoinHandle<()>)>>,
-    /// Questions waiting for the user: approvals (with whether a password is wanted) and
+    run: Mutex<Option<(i64, u64, JoinHandle<()>)>>,
+    /// Questions waiting for the user: one-shot approvals and
     /// proposed routines.
-    asks: Mutex<HashMap<u64, oneshot::Sender<Option<String>>>>,
+    asks: Mutex<HashMap<u64, oneshot::Sender<bool>>>,
     proposals: Mutex<HashMap<u64, (routines::Proposal, oneshot::Sender<bool>)>>,
-    /// The sudo password, once typed, for the rest of this session only.
-    sudo: Mutex<Option<String>>,
     pub release: Mutex<Option<update::Release>>,
     pub debug: Mutex<Debug>,
     /// When the chosen model's server was first found asleep (retried until it answers).
@@ -103,7 +101,7 @@ pub(crate) enum RunEvent {
     Visit {
         url: String,
     },
-    /// The twyn asks before doing something. `password` when sudo needs one.
+    /// `password` is the legacy HUD flag for review in Twyn. Never collect credentials.
     Ask {
         id: u64,
         explanation: tools::Explained,
@@ -149,7 +147,6 @@ impl Twyn {
             run: Mutex::new(None),
             asks: Mutex::default(),
             proposals: Mutex::default(),
-            sudo: Mutex::new(None),
             release: Mutex::new(None),
             routine_db: tokio::sync::Mutex::new(None),
             debug: Mutex::default(),
@@ -204,7 +201,7 @@ impl Twyn {
     pub fn running(&self) -> bool {
         hold(&self.run)
             .as_ref()
-            .is_some_and(|(_, t)| !t.is_finished())
+            .is_some_and(|(_, _, t)| !t.is_finished())
     }
 
     pub fn setting_up(&self) -> bool {
@@ -265,11 +262,11 @@ impl Twyn {
                 }
                 Err(e) => {
                     log_error(&e);
-                    if let Some((chat, task)) = hold(&me.run).take() {
+                    if let Some((chat, turn, task)) = hold(&me.run).take() {
                         task.abort();
                         let _ = app.emit(
                             "run",
-                            json!({"chat":chat,"event":RunEvent::Failed{message:e.to_string()}}),
+                            json!({"chat":chat,"turn":turn,"event":RunEvent::Failed{message:e.to_string()}}),
                         );
                     }
                     let _ = app.emit("setup_error", format!("{e:#}"));
@@ -298,7 +295,6 @@ impl Twyn {
         self.shutdown();
         self.endpoint.send_replace(None);
         *hold(&self.asleep_since) = None;
-        *hold(&self.sudo) = None;
         *hold(&self.release) = None;
         let model = store::get(&self.db(), "model")
             .filter(|id| lockdown::model_allowed(id))
@@ -350,11 +346,17 @@ impl Twyn {
 
     /// Answer in a chat: `said` is the user's message, or None for the twyn to open a fresh
     /// chat in its own words. Progress goes to the window as `run` events.
-    pub fn send(self: &Arc<Self>, app: &AppHandle, chat: i64, said: Option<String>) -> Result<()> {
+    pub fn send(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        chat: i64,
+        said: Option<String>,
+        turn: u64,
+    ) -> Result<()> {
         if chat <= 0 {
             bail!("Choose a saved chat first");
         }
-        self.start_turn(app, chat, said, None)
+        self.start_turn(app, chat, said, None, turn)
     }
 
     #[cfg(target_os = "linux")]
@@ -367,7 +369,7 @@ impl Twyn {
             bail!("Wait for the model to wake up in Twyn.")
         }
         let (tx, rx) = mpsc::unbounded_channel();
-        self.start_turn(app, 0, Some(said), Some(tx))?;
+        self.start_turn(app, 0, Some(said), Some(tx), self.id())?;
         Ok(rx)
     }
 
@@ -377,6 +379,7 @@ impl Twyn {
         chat: i64,
         said: Option<String>,
         hud: Option<mpsc::UnboundedSender<RunEvent>>,
+        turn: u64,
     ) -> Result<()> {
         if !lockdown::model_allowed(&self.model()) {
             bail!("Lockdown is on. Choose an installed Twyn model in Settings.");
@@ -385,7 +388,7 @@ impl Twyn {
             lockdown::require_online()?;
         }
         let mut run = hold(&self.run);
-        if run.as_ref().is_some_and(|(_, t)| !t.is_finished()) {
+        if run.as_ref().is_some_and(|(_, _, t)| !t.is_finished()) {
             bail!("Your twyn is still answering");
         }
         let (me, window) = (self.clone(), app.clone());
@@ -404,7 +407,7 @@ impl Twyn {
                 {
                     crate::companion::animate(*tool);
                 }
-                let _ = window.emit("run", json!({"chat": chat, "event": e}));
+                let _ = window.emit("run", json!({"chat": chat, "turn":turn,"event": e}));
             };
             me.check_awake(&window).await;
             if let Err(e) = me.answer(chat, said.clone(), &emit, window.clone()).await {
@@ -413,9 +416,15 @@ impl Twyn {
                     message: format!("{e:#}"),
                 });
             }
-            hold(&me.run).take();
+            let mut active = hold(&me.run);
+            if active
+                .as_ref()
+                .is_some_and(|(_, _, t)| t.id() == tokio::task::id())
+            {
+                active.take();
+            }
         });
-        *run = Some((chat, task));
+        *run = Some((chat, turn, task));
         drop(run);
         if !self.ready() {
             self.ensure_engine(app);
@@ -447,9 +456,10 @@ impl Twyn {
     ) -> Result<()> {
         // The background pass can finish after Done. Confirm at most once per turn.
         let notices = window.clone();
-        let mut notice = Some(move || {
-            let _ = notices.emit("memory_saved", json!({"chat": chat}));
+        let mut notice = Some(move |id: i64| {
+            let _ = notices.emit("memory_saved", json!({"chat": id}));
         });
+        let mut memory_written = false;
         let mut ready = self.endpoint.subscribe();
         if ready.borrow().is_none() {
             emit(RunEvent::Waiting);
@@ -560,11 +570,13 @@ impl Twyn {
                         target,
                         phase,
                     });
-                    if matches!(kind, tools::ToolKind::Memory)
-                        && phase == local::Phase::Done
-                        && let Some(saved) = notice.take()
-                    {
-                        saved();
+                    if matches!(kind, tools::ToolKind::Memory) && phase == local::Phase::Done {
+                        memory_written = true;
+                        if chat != 0
+                            && let Some(saved) = notice.take()
+                        {
+                            saved(chat);
+                        }
                     }
                 }
                 Update::Activity(tools::Activity::Visit { url }) => emit(RunEvent::Visit { url }),
@@ -576,13 +588,12 @@ impl Twyn {
                     reply,
                 } => {
                     let id = self.id();
-                    let password = sudo && hold(&self.sudo).is_none();
                     hold(&self.asks).insert(id, reply);
                     emit(RunEvent::Ask {
                         id,
                         explanation,
                         label,
-                        password,
+                        password: sudo,
                     });
                 }
                 Update::Routine(p, reply) => {
@@ -624,10 +635,12 @@ impl Twyn {
             ));
         }
         let said = said.unwrap_or_default();
+        let mut notice_chat = chat;
         let done = if chat == 0 {
             let c = store::add_hud_turn(&mut self.db(), saved_id, &said, &reply)?;
+            notice_chat = c.id;
             store::compact(&self.db(), &c, at.clone());
-            let _ = window.emit("hud_chat_saved", c.id);
+            let _ = window.emit("hud_chat_saved", json!({"id":c.id,"memory":memory_written}));
             let text = local::without_trail(&reply);
             RunEvent::HudDone {
                 text: if text.trim().is_empty() { reply } else { text },
@@ -639,10 +652,10 @@ impl Twyn {
             store::compact(&db, &c, at.clone());
             RunEvent::Done { chat: c }
         };
-        if !custom {
+        if !custom && !memory_written {
             store::learn_with_notice(&said, at, move || {
                 if let Some(saved) = notice {
-                    saved();
+                    saved(notice_chat);
                 }
             });
         }
@@ -653,8 +666,8 @@ impl Twyn {
     #[cfg(target_os = "linux")]
     pub fn stop_hud(&self) {
         let mut run = hold(&self.run);
-        if run.as_ref().is_some_and(|(chat, _)| *chat == 0) {
-            if let Some((_, task)) = run.take() {
+        if run.as_ref().is_some_and(|(chat, _, _)| *chat == 0) {
+            if let Some((_, _, task)) = run.take() {
                 task.abort();
             }
             hold(&self.asks).clear();
@@ -664,7 +677,8 @@ impl Twyn {
 
     /// Stop the chat being answered.
     pub fn stop(&self) {
-        if let Some((_, t)) = hold(&self.run).take() {
+        let mut run = hold(&self.run);
+        if let Some((_, _, t)) = run.take() {
             t.abort();
         }
         // Questions nobody will answer now count as declined.
@@ -672,20 +686,11 @@ impl Twyn {
         hold(&self.proposals).clear();
     }
 
-    /// The user's answer to an approval. A typed sudo password is kept for this session.
-    pub fn answer_ask(&self, id: u64, approve: bool, password: Option<String>) {
+    pub fn answer_ask(&self, id: u64, approve: bool) {
         let Some(reply) = hold(&self.asks).remove(&id) else {
             return;
         };
-        if !approve {
-            let _ = reply.send(None);
-            return;
-        }
-        let mut sudo = hold(&self.sudo);
-        if let Some(p) = password.filter(|p| !p.is_empty()) {
-            *sudo = Some(p);
-        }
-        let _ = reply.send(Some(sudo.clone().unwrap_or_default()));
+        let _ = reply.send(approve);
     }
 
     /// The user's answer to a proposed routine. Returns whether it was saved.
@@ -714,7 +719,6 @@ impl Twyn {
         store::erase_all()?;
         *db = store::open()?;
         *hold(&self.model) = String::new();
-        *hold(&self.sudo) = None;
         Ok(())
     }
 
