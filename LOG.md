@@ -14,3 +14,5 @@
 2026-12-21 08:50 | Twyn (desktop, local) | Corrected HUD directions for unavailable abilities and verified time, elapsed interval, model and Web search guidance.
 2026-12-21 08:50 | Twyn (desktop, local) | Preserved PowerShell output and exit status, updated CI checkout and improved diagnostics for command tests.
 2026-12-21 08:50 | Twyn (desktop, local) | Hid unknown chat dates, saved inserted skills with drafts and surfaced rejected chat deletions.
+2026-12-21 08:53 | Twyn (desktop, local) | Reused the existing database for background work, reserved writes before reading chat state and checked draft preservation across connections.
+2026-12-21 08:53 | Twyn (desktop, local) | Matched update film labels to Settings and added native migration, restart and Lockdown checks for desktop platforms.

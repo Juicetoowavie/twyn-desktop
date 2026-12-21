@@ -144,7 +144,7 @@ function updateFilm(canvas, scenes, version, options={}) {
     const values=research?["Quick","Standard","Deep"]:["Off","Ask first","Automatic"];
     const focus=research?1+ease(t,.27,.56):2-ease(t,.24,.55);
     const settled=ease(t,.51,.71);
-    text(research?"Settings   /   Web research":"Abilities   /   Web search",221,26,silver);
+    text(research?"Settings   /   General   /   Web research":"Abilities   /   Web search",221,26,silver);
     glow(640,361,275,118,"#0b1d29");
     for(let i=0;i<values.length;i++){
       const d=i-focus, sharp=1-clamp(Math.abs(d));
@@ -177,7 +177,7 @@ function updateFilm(canvas, scenes, version, options={}) {
   }
   function toggle(t,lock){
     const on=ease(t,.33,.54),after=ease(t,.5,.67);
-    text("Settings",208,26,silver);
+    text(lock?"Settings   /   Access":"Settings   /   Sound & display",208,26,silver);
     words(lock?"Lockdown":"Background ambience",295,66,1);
     layer(on,()=>glow(640,413,208,105,"#153b52"));
     pill(544,362,192,102,gradient(362,102,["#080a0c","#191d23"]),"#393f44");

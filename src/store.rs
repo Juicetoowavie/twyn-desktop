@@ -73,9 +73,13 @@ pub fn open() -> Result<Connection> {
 }
 
 /// Open the database again from a background task (it's already set up).
-fn reopen() -> Result<Connection> {
-    let db = Connection::open(engine::data_dir().join("chats.sqlite3"))?;
+pub fn reopen() -> Result<Connection> {
+    let db = Connection::open_with_flags(
+        engine::data_dir().join("chats.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )?;
     db.busy_timeout(Duration::from_secs(5))?;
+    db.execute_batch("PRAGMA secure_delete = ON;")?;
     Ok(db)
 }
 
@@ -245,7 +249,7 @@ pub fn add_hud_turn(
     said: &str,
     reply: &str,
 ) -> Result<Chat> {
-    let tx = db.transaction()?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     anyhow::ensure!(
         hud_chat_id(&tx)? == expected,
         "The HUD chat changed before the reply was saved."
@@ -271,7 +275,7 @@ pub fn append_preserving_draft(
     said: &str,
     reply: &str,
 ) -> Result<Chat> {
-    let tx = db.transaction()?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let mut c = chat(&tx, id)?;
     append_turn(&tx, &mut c, said, reply, false)?;
     tx.commit()?;
@@ -538,8 +542,15 @@ fn chats_round_trip() -> Result<()> {
     assert_eq!(chats(&db)?.len(), 1);
     set(&db, "auto_update", "0")?;
     assert_eq!(get(&db, "auto_update").as_deref(), Some("0"));
+    let mut background = reopen()?;
+    set_draft(&db, chat.id, "Next message")?;
+    append_preserving_draft(&mut background, chat.id, "Question", "Reply")?;
+    assert_eq!(self::chat(&db, chat.id)?.draft, "Next message");
+    drop(background);
     drop(db);
     let _ = std::fs::remove_dir_all(&home);
+    assert!(reopen().is_err());
+    assert!(!home.join("chats.sqlite3").exists());
     Ok(())
 }
 

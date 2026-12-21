@@ -335,7 +335,7 @@ impl Twyn {
                 }
                 let mut db = me.routine_db.lock().await;
                 if db.is_none() {
-                    *db = store::open()
+                    *db = store::reopen()
                         .inspect_err(|e| log_error(&anyhow::anyhow!("routines: {e:#}")))
                         .ok();
                 }
