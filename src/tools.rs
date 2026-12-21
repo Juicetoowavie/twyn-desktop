@@ -339,9 +339,18 @@ pub enum Activity {
 pub type Report = dyn Fn(Activity) + Send + Sync;
 
 pub async fn call(http: &Client, name: &str, args: &Value, report: &Report) -> String {
-    if let Err(e) = check(name, args) {
-        return format!("Error: {e}");
-    }
+    outcome(http, name, args, report)
+        .await
+        .unwrap_or_else(|e| format!("Error: {e}"))
+}
+
+pub(crate) async fn outcome(
+    http: &Client,
+    name: &str,
+    args: &Value,
+    report: &Report,
+) -> Result<String, String> {
+    check(name, args)?;
     let out = crate::lockdown::online(async {
         match name {
             "run_command" => shell(arg(args, "command"), 300).await,
@@ -357,9 +366,9 @@ pub async fn call(http: &Client, name: &str, args: &Value, report: &Report) -> S
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
     match out {
-        Ok(s) if s.trim().is_empty() => "(done, no output)".into(),
-        Ok(s) => clip(&s, LIMIT),
-        Err(e) => format!("Error: {}", clip(&e, 600)),
+        Ok(s) if s.trim().is_empty() => Ok("(done, no output)".into()),
+        Ok(s) => Ok(clip(&s, LIMIT)),
+        Err(e) => Err(clip(&e, 600)),
     }
 }
 
@@ -578,11 +587,11 @@ async fn shell(cmd: &str, secs: u64) -> Result<String, String> {
             if admin && matches!(code, 126 | 127) {
                 return Err("System authorization cancelled or unavailable.".into());
             }
-            Ok(if code == 0 {
-                text
+            if code == 0 {
+                Ok(text)
             } else {
-                format!("{text}\n[exit code {code}]")
-            })
+                Err(format!("[exit code {code}] {text}"))
+            }
         }
         Ok(Err(e)) => Err(e.to_string()),
         Err(_) => Err(format!(
@@ -1253,7 +1262,7 @@ mod tests {
 
     #[tokio::test]
     async fn shell_reports_exit_code_and_sudo_fails_fast() {
-        let out = shell("echo hi; exit 3", 10).await.unwrap();
+        let out = shell("echo hi; exit 3", 10).await.unwrap_err();
         assert!(out.contains("hi") && out.contains("exit code 3"), "{out:?}");
         for cmd in [
             "sudo -k true",

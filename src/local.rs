@@ -166,6 +166,7 @@ fn system_prompt(fresh: bool) -> String {
          Never request a password or a credential in chat or in a command. Only the operating system may authenticate administrator actions. Never work around a denied or unsupported action.\n\
          Write plain text. Never use emojis or em dashes. Prefer commas and short sentences.\n\
          You have tools. When a request involves this computer, its files, or the internet, call a tool instead of guessing or explaining how. \
+         Report changes only when a matching tool result confirms them. A check cannot prove you made a change. Verify the resulting state before reporting quantities. Never invent a refusal, result or log entry. \
          For weather, fetch_url https://wttr.in/<city>?format=3.\n\
          For recurring requests or threshold alerts use schedule, never the shell. Daily at 8 AM is 0 8 * * *; use system_check for disk or memory. \
          For immediate questions about this computer (memory, disk, programs, files, network, updates) use run_command or read_file, never web_search. \
@@ -422,12 +423,8 @@ pub fn context_with(history: &[(String, String)], input: &str, memory: &Memory) 
                 "\n[User declined; not executed: {}]",
                 action.chars().take(180).collect::<String>()
             ));
-        } else if raw.lines().any(|l| l.starts_with("› ")) {
-            if raw.lines().any(|l| l.starts_with("✗ ")) {
-                a.push_str("\n[At least one tool failed. Do not assume it succeeded.]");
-            } else if raw.lines().any(|l| l.starts_with("✓ ")) {
-                a.push_str("\n[Twyn recorded a successful tool execution in this turn.]");
-            }
+        } else if raw.lines().any(|l| l.starts_with("✗ ")) {
+            a.push_str("\nAt least one tool failed.");
         }
         if a.trim().is_empty() {
             continue;
@@ -638,7 +635,7 @@ pub mod reply {
 pub fn without_trail(reply: &str) -> String {
     reply
         .lines()
-        .filter(|l| !is_trail(l))
+        .filter(|l| !is_trail(l) && !receipt(l))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -858,41 +855,149 @@ fn wants_lookup(asked: &str) -> bool {
         && !about_this_computer.iter().any(|w| t.contains(w))
 }
 
+// Older prompts included this annotation in assistant history. Some models
+// learned to print it on turns where they never called a tool.
+fn receipt(text: &str) -> bool {
+    text.to_ascii_lowercase()
+        .contains("[twyn recorded a successful tool")
+}
+
+fn deletion_claim(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase().replace('’', "'");
+    lower.split(['\n', '.', '!', ':']).any(|s| {
+        let s = s.trim_start_matches(|c: char| !c.is_alphanumeric());
+        let action = [
+            "deleted",
+            "removed",
+            "cleared",
+            "cleaned up",
+            "freed",
+            "emptied",
+        ];
+        ["", "i ", "i've ", "i have ", "i just ", "successfully "]
+            .iter()
+            .any(|prefix| {
+                s.strip_prefix(prefix).is_some_and(|rest| {
+                    action.iter().any(|verb| {
+                        rest.strip_prefix(verb)
+                            .is_some_and(|tail| tail.is_empty() || tail.starts_with(' '))
+                    })
+                })
+            })
+            || action
+                .iter()
+                .any(|verb| s.contains(&format!("has been {verb}")))
+    })
+}
+
+#[derive(Default)]
+struct Evidence {
+    succeeded: bool,
+    removal: bool,
+    write: bool,
+    scheduled: bool,
+}
+
+impl Evidence {
+    fn success(&mut self, name: &str, args: &Value) {
+        self.succeeded = true;
+        self.scheduled |= name == "schedule";
+        self.write |= name == "write_file";
+        if name == "run_command" {
+            // A compound command's exit code belongs to its last operation.
+            // Don't treat a mention of rm in arguments or echoed output as a deletion.
+            let cmd = tools::arg(args, "command");
+            let program = cmd
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .rsplit('/')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            self.removal |= matches!(
+                program.as_str(),
+                "rm" | "unlink" | "rmdir" | "del" | "remove-item"
+            ) && !cmd.contains(['|', ';', '&', '\n']);
+            self.write |= matches!(
+                program.as_str(),
+                "touch" | "cp" | "mv" | "mkdir" | "new-item" | "set-content"
+            );
+        }
+    }
+
+    fn unsupported(&self, text: &str) -> bool {
+        let t = text.to_ascii_lowercase().replace('’', "'");
+        receipt(text)
+            || text.lines().any(is_trail)
+            || (!self.succeeded && claims_action(text))
+            || (!self.removal && deletion_claim(text))
+            || (!self.write
+                && [
+                    "i saved the file",
+                    "i wrote the file",
+                    "file has been saved",
+                    "i've created the file",
+                ]
+                .iter()
+                .any(|s| t.contains(s)))
+            || (!self.scheduled
+                && ["i scheduled", "i've scheduled", "i set up the reminder"]
+                    .iter()
+                    .any(|s| t.contains(s)))
+    }
+}
+
 /// The reply says something was done. Only believable if a tool actually ran.
 fn claims_action(text: &str) -> bool {
-    let t = text.to_lowercase();
-    [
-        "i'll create",
-        "i will create",
-        "i've created",
-        "i have created",
-        "has been created",
-        "have been created",
-        "i've saved",
-        "has been saved",
-        "i've written",
-        "has been written",
-        "i've deleted",
-        "has been deleted",
-        "i've installed",
-        "has been installed",
-        "i've updated",
-        "has been updated",
-        "i've copied",
-        "copies",
-        "i've moved",
-        "i've removed",
-        "has been removed",
-        "successfully",
-        "here's the result",
-        "here is the result",
-        "i ran",
-        "i've run",
-        "i checked",
-        "i've checked",
-    ]
-    .iter()
-    .any(|p| t.contains(p))
+    let t = text.to_lowercase().replace('’', "'");
+    let start = t.trim_start_matches(|c: char| !c.is_alphanumeric());
+    receipt(text)
+        || deletion_claim(text)
+        || ["done", "all done", "saved", "completed", "all set"]
+            .iter()
+            .any(|word| {
+                start.strip_prefix(word).is_some_and(|tail| {
+                    tail.is_empty() || tail.starts_with(['.', '!', ',', ':', '\n'])
+                })
+            })
+        || [
+            "i saved ",
+            "i created ",
+            "i wrote the file",
+            "i installed ",
+            "i updated ",
+            "i'll create",
+            "i will create",
+            "i've created",
+            "i have created",
+            "has been created",
+            "have been created",
+            "i've saved",
+            "has been saved",
+            "i've written",
+            "has been written",
+            "i've deleted",
+            "has been deleted",
+            "i've installed",
+            "has been installed",
+            "i've updated",
+            "has been updated",
+            "i've copied",
+            "copies",
+            "i've moved",
+            "i've removed",
+            "has been removed",
+            "successfully",
+            "here's the result",
+            "here is the result",
+            "i ran",
+            "i've run",
+            "i checked",
+            "i've checked",
+        ]
+        .iter()
+        .any(|p| t.contains(p))
 }
 
 /// When a reply being written appears on screen.
@@ -1411,7 +1516,7 @@ pub async fn agent(
     tx: &UnboundedSender<Update>,
 ) -> Result<()> {
     let mut nudged = false;
-    let mut acted = false;
+    let mut evidence = Evidence::default();
     let asked = messages
         .last()
         .and_then(|m| m["content"].as_str())
@@ -1507,7 +1612,7 @@ pub async fn agent(
         // For the few that one read-only command answers, offer that command (still asking
         // the user first) instead of letting a guess through.
         if calls.is_empty()
-            && !acted
+            && !evidence.succeeded
             && step <= 1
             && crate::abilities::enabled("run_command")
             && let Some(command) = obvious_command(&asked, std::env::consts::OS)
@@ -1538,8 +1643,7 @@ pub async fn agent(
                 return Ok(());
             }
             // Typing "› Run: …" / "✓ …" itself means the model pretended to use a tool.
-            let typed_trail = text.lines().any(is_trail);
-            let fake = typed_trail || (!acted && claims_action(&text));
+            let fake = evidence.unsupported(&text);
             // A question about a specific site, person or thing must be looked up, not answered from memory.
             if step == 0 && !nudged && must_look {
                 nudged = true;
@@ -1557,15 +1661,14 @@ pub async fn agent(
                      then answer only from what it returns.")}));
                 continue;
             }
-            if !nudged && (fake || (!acted && step == 0 && stalled(&text))) {
+            if !nudged && step == 0 && (fake || stalled(&text)) {
                 // Retry once, removing the streamed reply from view.
                 nudged = true;
                 tx.send(Update::Clear)?;
-                messages.push(json!({"role":"assistant","content":text}));
                 tx.send(Update::Log(
                     "! nudge: reply described an action without doing it".into(),
                 ))?;
-                messages.push(json!({"role":"user","content":"Nothing has been done yet: no tool has succeeded. Call the right tool now instead of describing it."}));
+                messages.push(json!({"role":"user","content":"No tool ran. Answer my original request accurately. Only use a tool if I requested that action. Do not invent results or log entries."}));
                 continue;
             }
             // Names and years in an answer from the web must come from what was read.
@@ -1594,10 +1697,7 @@ pub async fn agent(
             }
             if fake {
                 tx.send(Update::Clear)?;
-                tx.send(Update::Step(
-                    "! No action was taken. The model only described it.".into(),
-                ))?;
-                tx.send(Update::Text(prose(&without_trail(&text), 0)))?;
+                tx.send(Update::Text(UNCONFIRMED.into()))?;
             } else if !on_screen {
                 // Held back while it was checked: it passed, so it's shown now.
                 tx.send(Update::Text(prose(&text, 0)))?;
@@ -1727,7 +1827,9 @@ pub async fn agent(
                 short(&out, 160)
             )))?;
             // Only an action that really ran counts; failed or declined calls don't.
-            acted |= ok;
+            if ok {
+                evidence.success(name, args);
+            }
             progressed |= ok;
             if ok && matches!(name, "web_search" | "fetch_url") {
                 sources.push_str(&out);
@@ -1747,14 +1849,20 @@ pub async fn agent(
         "Stop using tools now. In a few short sentences tell me what you did, what's left, \
          and what I should say to continue."}));
     fit_context(&mut messages, at.context);
-    let (text, _, _) = once(&http, &at, &messages, Show::Now, tx).await?;
-    if text.trim().is_empty() {
+    let (text, _, _) = stream(&http, &at, &messages, Show::Never, tx, json!([])).await?;
+    if evidence.unsupported(&text) {
+        tx.send(Update::Text(UNCONFIRMED.into()))?;
+    } else if text.trim().is_empty() {
         tx.send(Update::Text(
             "I stopped here. Tell me to keep going and I'll pick up where I left off.".into(),
         ))?;
+    } else {
+        tx.send(Update::Text(prose(&text, 0)))?;
     }
     Ok(())
 }
+
+const UNCONFIRMED: &str = "I can’t confirm that from the tool results. Please check the current state before trying again.";
 
 /// Keep a growing task inside the model's context: older tool results (except the latest
 /// two) are cut to their first lines, oldest first, until the conversation fits in about
@@ -2061,17 +2169,18 @@ async fn run_call(
     let out = if seen.research_page.is_some() && name == "fetch_url" {
         let work = async {
             let reader = crate::research::reader(tools::arg(args, "url")).await?;
-            Ok::<_, anyhow::Error>(tools::call(&reader, name, args, &report).await)
+            Ok::<_, anyhow::Error>(tools::outcome(&reader, name, args, &report).await)
         };
         match tokio::time::timeout(Duration::from_secs(9), crate::lockdown::online(work)).await {
-            Ok(Ok(Ok(text))) => passage.lock().unwrap().take().unwrap_or(text),
-            _ => "Error: Could not safely read this search result in time.".into(),
+            Ok(Ok(Ok(result))) => result.map(|text| passage.lock().unwrap().take().unwrap_or(text)),
+            _ => Err("Could not safely read this search result in time.".into()),
         }
     } else {
-        tools::call(http, name, args, &report).await
+        tools::outcome(http, name, args, &report).await
     };
+    let ok = out.is_ok();
+    let out = out.unwrap_or_else(|error| format!("Error: {error}"));
     let first_line: String = tools::summary(name, &out).chars().take(110).collect();
-    let ok = !out.starts_with("Error:") && !out.contains("[exit code ");
     tool(if ok { Phase::Done } else { Phase::Failed })?;
     if ok && name == "read_file" && tools::expand(tools::arg(args, "path")).is_file() {
         *read_files = true;
@@ -2141,6 +2250,36 @@ fn knows_when_to_look_things_up() {
     assert!(!wants_lookup("what is 12 times 7"));
     assert!(!wants_lookup("what is using my memory"));
     assert!(!wants_lookup("hey whats up"));
+}
+
+#[test]
+fn a_disk_check_is_not_a_cleanup() {
+    let mut evidence = Evidence::default();
+    let invented = "Done. Cleared 12 GB of cache.";
+    let marker = "[Twyn recorded a successful tool execution in this turn.]";
+    assert!(doubtful(invented));
+    assert!(evidence.unsupported(invented));
+    evidence.success(
+        "run_command",
+        &json!({"command":"df -h / && du -sh ~/.cache"}),
+    );
+    assert!(evidence.unsupported(invented));
+    assert!(evidence.unsupported("I’ve deleted it."));
+    assert!(evidence.unsupported("I scheduled the alert."));
+    assert!(!evidence.unsupported("I checked disk space. Nothing was deleted."));
+    evidence.success("run_command", &json!({"command":"echo rm test.txt"}));
+    assert!(evidence.unsupported("Removed test.txt"));
+    evidence.success("run_command", &json!({"command":"rm test.txt"}));
+    assert!(!evidence.unsupported("Removed test.txt"));
+    assert!(evidence.unsupported(marker));
+    let history = context(
+        &[(
+            "Check".into(),
+            format!("› Run: df\n✓ output\nChecked.\n{marker}"),
+        )],
+        "Next",
+    );
+    assert!(!json!(history).to_string().contains(marker));
 }
 
 #[test]
