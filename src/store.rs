@@ -107,6 +107,14 @@ fn migrate(db: &Connection) -> Result<()> {
     if !has("hud")? {
         db.execute_batch("ALTER TABLE chat ADD COLUMN hud INTEGER NOT NULL DEFAULT 0")?;
     }
+    // Older profiles use INTEGER PRIMARY KEY without AUTOINCREMENT. Keep a
+    // high-water mark even when another client prunes the newest chat.
+    db.execute_batch(
+        "CREATE TRIGGER IF NOT EXISTS retire_chat_id AFTER DELETE ON chat BEGIN
+           INSERT INTO kv(k,v) VALUES('retired_chat_id', OLD.id)
+           ON CONFLICT(k) DO UPDATE SET v=max(CAST(v AS INTEGER), OLD.id);
+         END;",
+    )?;
     Ok(())
 }
 
@@ -177,7 +185,12 @@ pub fn turns(db: &Connection, chat: i64) -> Result<Vec<(String, String)>> {
 }
 
 pub fn new_chat(db: &Connection) -> Result<Chat> {
-    db.execute("INSERT INTO chat(updated) VALUES(?)", [now()])?;
+    db.execute(
+        "INSERT INTO chat(id,updated) SELECT 1+max(
+           coalesce((SELECT max(id) FROM chat),0),
+           coalesce((SELECT CAST(v AS INTEGER) FROM kv WHERE k='retired_chat_id'),0)), ?",
+        [now()],
+    )?;
     Ok(Chat {
         id: db.last_insert_rowid(),
         title: "New chat".into(),
@@ -187,8 +200,10 @@ pub fn new_chat(db: &Connection) -> Result<Chat> {
 }
 
 pub fn delete_chat(db: &Connection, id: i64) -> Result<()> {
-    db.execute("DELETE FROM turn WHERE chat=?", [id])?;
-    db.execute("DELETE FROM chat WHERE id=?", [id])?;
+    let tx = db.unchecked_transaction()?;
+    tx.execute("DELETE FROM turn WHERE chat=?", [id])?;
+    tx.execute("DELETE FROM chat WHERE id=?", [id])?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -271,10 +286,14 @@ fn append_turn(
         "INSERT INTO turn VALUES(?, ?, ?)",
         params![chat.id, said, reply],
     )?;
-    tx.execute(
+    let changed = tx.execute(
         "UPDATE chat SET title=?, draft=?, updated=? WHERE id=?",
         params![chat.title, chat.draft, chat.updated, chat.id],
     )?;
+    anyhow::ensure!(
+        changed == 1,
+        "This chat was deleted before the reply could be saved."
+    );
     Ok(())
 }
 
@@ -473,7 +492,10 @@ fn hud_is_a_resumable_chat_and_deletion_breaks_the_binding() -> Result<()> {
     assert_eq!(hud_chat_id(&db)?, Some(id));
     delete_chat(&db, id)?;
     let replacement = new_chat(&db)?;
-    assert_eq!(replacement.id, id);
+    assert!(replacement.id > id);
+    assert!(continue_from_hud(&mut db, id, "Stale", "Reply").is_err());
+    assert!(add_turn(&mut db, &mut opened, "Stale", "Reply").is_err());
+    assert!(turns(&db, replacement.id)?.is_empty());
     assert!(add_hud_turn(&mut db, Some(id), "Late", "Answer").is_err());
     assert!(turns(&db, id)?.is_empty());
     assert_ne!(add_hud_turn(&mut db, None, "Fresh", "Start")?.id, id);

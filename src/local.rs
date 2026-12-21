@@ -253,6 +253,26 @@ pub struct Memory {
     pub surroundings: String,
 }
 
+impl Memory {
+    pub fn describe_model(&mut self, model: &str, updates: Option<bool>) {
+        let id: String = model
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || ".:/_-".contains(*c))
+            .take(96)
+            .collect();
+        self.surroundings.push_str(&format!(
+            " Model ready: {id}, context {} tokens.",
+            self.context
+        ));
+        if let Some(on) = updates {
+            self.surroundings.push_str(&format!(
+                " Automatic update checks enabled: {}.",
+                on && !crate::lockdown::enabled()
+            ));
+        }
+    }
+}
+
 /// Roughly how many characters fit in a token, for budgeting without a tokenizer.
 const CHARS_PER_TOKEN: usize = 3;
 
@@ -1960,6 +1980,7 @@ async fn run_call(
                 true,
             ))
         } else {
+            tx.send(Update::Step("✗ Declined: Save routine".into()))?;
             Ok((DECLINED.into(), false))
         };
     }
@@ -2003,7 +2024,11 @@ async fn run_call(
         };
     }
     let prefix = if automatic {
-        "Ran without asking (auto mode): "
+        if tools::permission_mode() == "unsafe" {
+            "Ran without asking (unsafe mode): "
+        } else {
+            "Ran without asking (auto mode): "
+        }
     } else {
         ""
     };

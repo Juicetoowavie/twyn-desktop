@@ -828,7 +828,10 @@ impl App {
     /// turns that summary covers.
     fn memory(&self, i: usize) -> (local::Memory, usize) {
         let context = self.engine.as_ref().map_or(4096, |e| e.endpoint().context);
-        store::memory(&self.db, self.chats[i].id, context)
+        let (mut memory, covered) = store::memory(&self.db, self.chats[i].id, context);
+        memory.surroundings = " Current interface: Twyn terminal.".into();
+        memory.describe_model(&self.model, Some(twyn::update::automatic(&self.db)));
+        (memory, covered)
     }
 
     /// Fold the older part of chat `i` into its summary when it no longer fits, in the background.

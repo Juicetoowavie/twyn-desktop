@@ -109,8 +109,17 @@ pub async fn ask(args: &[String]) -> Result<()> {
     // folded into a running summary.
     let mut memory = local::Memory {
         context: at.context,
+        surroundings: format!(
+            " Current interface: twyn ask (noninteractive terminal). Approval prompts are {}. Administrator requests are always declined.",
+            if yes {
+                "automatically accepted with --yes"
+            } else {
+                "automatically declined"
+            }
+        ),
         ..Default::default()
     };
+    memory.describe_model(&server.model, None);
     let mut covered = 0;
     for q in questions.into_iter().filter(|q| !q.trim().is_empty()) {
         println!("\nyou   {q}");
@@ -129,6 +138,7 @@ pub async fn ask(args: &[String]) -> Result<()> {
             }
         }
         history.push((q, reply));
+        memory.last_exchange = twyn::now();
         let start = local::window_start(&history, &memory, "");
         if start > covered {
             match local::compact(&http, &at, &memory.summary, &history[covered..start]).await {
@@ -179,7 +189,7 @@ async fn turn(
                     println!("\n      [reply discarded]");
                     print!("      ");
                 }
-                text.clear();
+                local::reply::clear(&mut text);
             }
             Update::Step(s) => {
                 println!("\n      {}", printable(&s));

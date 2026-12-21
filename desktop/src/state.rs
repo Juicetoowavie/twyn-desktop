@@ -297,6 +297,11 @@ impl Twyn {
         }
         *previous = on;
         self.shutdown();
+        #[cfg(target_os = "linux")]
+        {
+            *hold(&self.desktop_thread) = None;
+            gtk::glib::idle_add_once(crate::companion::sync_connection);
+        }
         self.endpoint.send_replace(None);
         *hold(&self.asleep_since) = None;
         *hold(&self.release) = None;
@@ -517,17 +522,7 @@ impl Twyn {
                 }
             };
             memory.surroundings = crate::companion::surroundings(chat == 0);
-            let model = self
-                .model()
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || ".:/_-".contains(*c))
-                .take(96)
-                .collect::<String>();
-            memory.surroundings.push_str(&format!(
-                " Model ready: {model}, context {} tokens. Automatic updates: {}.",
-                at.context,
-                update::automatic(&db)
-            ));
+            memory.describe_model(&self.model(), Some(update::automatic(&db)));
             (turns, memory, skill, saved_id)
         };
         let (tx, mut rx) = mpsc::unbounded_channel();

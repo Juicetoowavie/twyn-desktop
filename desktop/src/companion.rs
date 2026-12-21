@@ -484,6 +484,36 @@ fn hud_decisions_are_scoped_and_never_supply_a_password() {
     assert_eq!(decision("allow:42:extra", 42, false), None);
 }
 
+// Run on the GTK thread. Losing the bus name clears in-flight previews and
+// approval buttons in Cinnamon, including when Lockdown is set by the terminal.
+#[cfg(target_os = "linux")]
+pub fn sync_connection() {
+    thread_local! {
+        static OWNER: std::cell::RefCell<Option<gio::OwnerId>> = const { std::cell::RefCell::new(None) };
+    }
+    OWNER.with_borrow_mut(|owner| {
+        if twyn::lockdown::enabled() {
+            if let Some(id) = owner.take() {
+                gio::bus_unown_name(id);
+            }
+        } else if owner.is_none()
+            && cinnamon().is_some()
+            && let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
+        {
+            if let Err(e) = assets() {
+                twyn::log_error(&anyhow::anyhow!("Worldpapers: {e}"));
+            }
+            *owner = Some(gio::bus_own_name_on_connection(
+                &bus,
+                "chat.twyn.Worldpapers",
+                gio::BusNameOwnerFlags::DO_NOT_QUEUE,
+                |_, _| {},
+                |_, _| {},
+            ));
+        }
+    });
+}
+
 #[cfg(target_os = "linux")]
 pub fn connect(t: std::sync::Arc<crate::Twyn>, app: tauri::AppHandle) {
     use crate::state::RunEvent;
@@ -492,23 +522,12 @@ pub fn connect(t: std::sync::Arc<crate::Twyn>, app: tauri::AppHandle) {
     if cinnamon().is_none() {
         return;
     }
-    if !twyn::lockdown::enabled()
-        && let Err(e) = assets()
-    {
-        twyn::log_error(&anyhow::anyhow!("Worldpapers: {e}"));
-    }
     const BUS: &str = "chat.twyn.Worldpapers";
     const PATH: &str = "/chat/twyn/Worldpapers";
     let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else {
         return;
     };
-    gio::bus_own_name_on_connection(
-        &bus,
-        BUS,
-        gio::BusNameOwnerFlags::DO_NOT_QUEUE,
-        |_, _| {},
-        |_, _| {},
-    );
+    sync_connection();
     type Pending = (u64, bool, tokio::sync::oneshot::Sender<Choice>);
     let current = std::sync::Arc::new(tokio::sync::Mutex::new((String::new(), None::<Pending>)));
     bus.signal_subscribe(

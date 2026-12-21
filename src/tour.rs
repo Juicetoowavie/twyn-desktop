@@ -84,14 +84,14 @@ fn scene(note: &str) -> Scene {
             Research,
             Globe,
             "Choose how deep to go",
-            "In Settings, open Web research and choose Quick, Standard or Deep.",
+            "In Settings → General, choose Quick, Standard or Deep under Web research.",
         )
     } else if has(&["lockdown"]) {
         (
             Lockdown,
             Orbit,
             "Go offline",
-            "Turn on Lockdown in Settings to use installed models and pause online tools.",
+            "Turn on Lockdown in Settings → Access to use installed models and pause online tools.",
         )
     } else if has(&["hud", "worldpapers"]) && has(&["approv", "permission", "decline"]) {
         (
@@ -122,7 +122,7 @@ fn scene(note: &str) -> Scene {
             Sound,
             Pulse,
             "Set the mood",
-            "Open Sound in Settings to adjust the background ambience.",
+            "Open Settings → Sound & display to adjust the background ambience.",
         )
     } else if has(&[
         "becomes a globe",

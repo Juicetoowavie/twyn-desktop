@@ -4,3 +4,5 @@
 2026-12-21 07:58 | Twyn (desktop, local) | Lightened chat spin and changed cinematic navigation to advance by one feature per tap.
 2026-12-21 08:14 | Twyn (desktop, local) | Added bidirectional HUD conversation and activity support, local time and settings context, model-specific permissions and reserved space for activity text.
 2026-12-21 08:25 | Twyn (desktop, local) | Streamed matching conversations and animation state, grouped Settings and fixed composer click handling.
+2026-12-21 08:35 | Twyn (desktop, local) | Prevented chat ID reuse and late saves, disconnected the HUD in Lockdown, improved terminal context and permission feedback, and updated tour directions.
+2026-12-21 08:35 | Twyn (desktop, local) | Verified Linux profile migration from 0.0.2-alpha, first run, restart, tour dismissal and permission levels.
