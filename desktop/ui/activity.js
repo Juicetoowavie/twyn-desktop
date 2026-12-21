@@ -13,7 +13,7 @@ const symbols = {
   error: '<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 3v.2"/>',
 };
 
-const automaticAction = /^Ran without asking \((auto|unsafe) mode\): /;
+const automaticAction = /^(?:Ran|Starting) without asking \((auto|unsafe) mode\): /;
 function actionFor(label) {
   label = label.replace(automaticAction, "");
   if (label.startsWith("Searched:")) return ["search", "Searching the web", "Searched the web"];

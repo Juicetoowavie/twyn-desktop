@@ -105,7 +105,14 @@ fn describe(cmd: &str) -> (String, Risk) {
         let has = |s: &str| args.iter().any(|a| a.eq_ignore_ascii_case(s));
         let (text, kind) = match program.trim_end_matches(".exe") {
             "df" | "get-psdrive" | "get-volume" => ("Checks how much disk space is free", Looks),
+            "du" if risk == Password => (
+                "Measures disk usage including protected folders. Folder names and sizes will appear in chat",
+                Looks,
+            ),
             "du" => ("Checks how much space files use", Looks),
+            "journalctl" if has("--disk-usage") => ("Measures system journal storage", Looks),
+            "systemctl" if has("--failed") => ("Lists failed system units", Looks),
+            "lsblk" => ("Lists storage devices and filesystems", Looks),
             "free" | "vm_stat" => ("Checks memory use", Looks),
             "uptime" => ("Checks how long your computer has been on", Looks),
             "sw_vers" | "uname" | "systeminfo" | "get-computerinfo" | "get-ciminstance" => {

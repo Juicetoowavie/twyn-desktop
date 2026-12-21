@@ -480,14 +480,30 @@ pub fn admin_request(cmd: &str) -> bool {
         .any(|w| matches!(w, "sudo" | "pkexec" | "doas" | "su" | "runas"))
 }
 
+fn disk_scan_path(path: &str) -> bool {
+    path.starts_with('/')
+        && path.len() <= 400
+        && path
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"/._-+".contains(&c))
+        && !path.split('/').any(|part| matches!(part, "." | ".."))
+}
+
 fn admin_command(cmd: &str) -> Result<Command, String> {
-    let unsupported = "Twyn cannot run this administrator command. Review it in your own terminal. Never enter your password in chat.";
+    let unsupported = "I didn't run this command. Only individual supported Linux administrator commands can be approved. Never enter your password in chat.";
     if !cfg!(target_os = "linux") || cmd.len() > 512 || cmd.chars().any(char::is_control) {
         return Err(unsupported.into());
     }
     let words: Vec<_> = cmd.split(' ').filter(|s| !s.is_empty()).collect();
     let program = match words.as_slice() {
         ["sudo", "id"] | ["sudo", "id", "-u"] => "/usr/bin/id",
+        ["sudo", "du", "-xhd1" | "-xhd2" | "-xsh", path]
+        | ["sudo", "du", "-xh", "--max-depth=1" | "--max-depth=2", path]
+            if disk_scan_path(path) => "/usr/bin/du",
+        ["sudo","du",..]=>return Err("I didn't run this scan. Use sudo du -xhd1 followed by one absolute folder path, without pipes or redirects.".into()),
+        ["sudo", "journalctl", "--disk-usage"] => "/usr/bin/journalctl",
+        ["sudo", "lsblk", "-f"] => "/usr/bin/lsblk",
+        ["sudo", "systemctl", "--failed", "--no-pager"] => "/usr/bin/systemctl",
         ["sudo", "apt" | "apt-get", "update"] | ["sudo", "apt" | "apt-get", "-y", "update"] => {
             if words[1] == "apt" {
                 "/usr/bin/apt"
@@ -1348,6 +1364,38 @@ mod tests {
                     .unwrap()
                     .contains('1')
             );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn admin_diagnostics_are_direct_argv_only() {
+        let c = admin_command("sudo du -xhd1 /var/lib").unwrap();
+        assert_eq!(c.as_std().get_program(), "/usr/bin/pkexec");
+        assert!(c.as_std().get_args().eq([
+            "--disable-internal-agent",
+            "/usr/bin/du",
+            "-xhd1",
+            "/var/lib"
+        ]));
+        for cmd in [
+            "sudo du -xh --max-depth=1 /",
+            "sudo journalctl --disk-usage",
+            "sudo lsblk -f",
+            "sudo systemctl --failed --no-pager",
+        ] {
+            assert!(admin_command(cmd).is_ok());
+        }
+        for cmd in [
+            "sudo du -xhd1 /var | sort",
+            "sudo du -xhd1 /tmp/../root",
+            "sudo du -xhd1 /var/*",
+            "sudo du -xhd1 /var;id",
+            "sudo du --files0-from=/etc/passwd",
+            "sudo journalctl --vacuum-size=1G",
+            "sudo systemctl restart service",
+        ] {
+            assert!(admin_command(cmd).is_err());
         }
     }
 

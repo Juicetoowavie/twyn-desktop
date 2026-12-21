@@ -568,6 +568,8 @@ pub fn connect(t: std::sync::Arc<crate::Twyn>, app: tauri::AppHandle) {
                     };
                     notify("Light", light);
                     let _ = app.emit("mirror_ready", ());
+                } else if id == "touch" && question.is_empty() && active().is_some() {
+                    let _ = app.emit("mirror_touch", ());
                 } else if id == "spin"
                     && question.len() < 256
                     && let Ok(pose) = serde_json::from_str::<[f64; 4]>(&question)

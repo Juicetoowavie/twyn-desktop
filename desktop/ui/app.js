@@ -678,6 +678,7 @@ listen("hud_stream", ({payload:e})=>{
   if (follow) box.scrollTop=box.scrollHeight;
 });
 listen("mirror_ready", ()=>{ window.mirrorUntil=performance.now()+3500; });
+listen("mirror_touch", ()=>state.body?.strike());
 listen("mirror_spin", ({payload})=>state.body?.syncSpin?.(payload));
 listen("hud_activity", ({payload:kind}) => {
   if (state.running) return;

@@ -23,3 +23,8 @@
 2026-12-21 11:59 | Twyn (desktop, local) | Moved Worldpapers to Integrations with direct placement, disconnect and setup guidance, listed future apps, added Support Twyn and updated help and release notes.
 2026-12-21 12:01 | Twyn (development, local) | Recorded the Settings change and outstanding donation link in Studio after testing the six categories at four widths.
 2026-12-21 12:21 | Twyn (agent, local) | Matched approval bytes to exact file content, verified writes by reading back the same handle and required before/after evidence for plain Unix removals.
+2026-12-21 12:27 | Twyn (desktop, local) | Mirrored Cinnamon HUD touch pulses back to chat without replaying touch sounds.
+2026-12-21 12:27 | Twyn (agent, local) | Routed GPU and process memory checks through approved local commands with direct readings and no model-generated measurements.
+2026-12-21 12:36 | Twyn (agent, local) | Added individually reviewed Linux diagnostics, validated structured tool batches, separated dispatch outcomes from output and blocked execution of requests quoted in prose.
+2026-12-21 12:36 | Twyn (desktop, local) | Distinguished starting automatic commands from completed actions while preserving older chat labels.
+2026-12-21 12:37 | Twyn (agent, local) | Added synthetic streamed model regressions for quoted commands, invalid and truncated batches, and unmeasured folder sizes.

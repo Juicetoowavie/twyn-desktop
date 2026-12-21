@@ -270,12 +270,20 @@ function animateGlass(canvas, speed, draw, dispose, wake) {
     paint();
     if (!reducedMotion) raf = requestAnimationFrame(frame);
   }
+  let reset;
+  function strike() {
+    if (!reducedMotion) { flash = 1; return; }
+    clearTimeout(reset);
+    light = .6;
+    paint();
+    reset = setTimeout(() => { light = 0; paint(); }, 220);
+  }
   const detach = canvas.classList.contains("twyn-glass")
-    ? grabbable(canvas, spin, () => { flash = 1; }, reducedMotion ? paint : null)
+    ? grabbable(canvas, spin, strike, reducedMotion ? paint : null)
     : null;
   raf = requestAnimationFrame(frame);
   return {
-    strike() { flash = 1; },
+    strike,
     speak() {
       if (reducedMotion) return;
       if (voice < 0.14) beat = performance.now();
@@ -284,7 +292,7 @@ function animateGlass(canvas, speed, draw, dispose, wake) {
     busy(on) { target = on ? 1 : 0; },
     repaint: paint,
     syncSpin(data) { syncSpin(spin,data); },
-    stop() { detach?.(); cancelAnimationFrame(raf); dispose?.(); },
+    stop() { clearTimeout(reset); detach?.(); cancelAnimationFrame(raf); dispose?.(); },
   };
 }
 

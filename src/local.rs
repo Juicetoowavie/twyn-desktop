@@ -164,9 +164,10 @@ fn system_prompt(fresh: bool) -> String {
          (who holds an office now, prices, news) call web_search and trust its results over your memory.\n\
          Computer: {os}, user {user}, home {home}. Commands run in {shell}.{pm}\n\
          Never request a password or a credential in chat or in a command. Only the operating system may authenticate administrator actions. Never work around a denied or unsupported action.\n\
+         On Linux use sudo du -xhd1 /var (or another absolute folder) for protected folder sizes, sudo journalctl --disk-usage for journal size, sudo lsblk -f for filesystems or sudo systemctl --failed --no-pager for failed units. One command per request, no pipes or redirects. df alone cannot identify large folders.\n\
          Write plain text. Never use emojis or em dashes. Prefer commas and short sentences.\n\
          You have tools. When a request involves this computer, its files, or the internet, call a tool instead of guessing or explaining how. \
-         Report changes only when a matching tool result confirms them. A check cannot prove you made a change. Verify the resulting state before reporting quantities. Never invent a refusal, result or log entry. \
+         Report changes only when a matching tool result confirms them. A check cannot prove you made a change. Prior replies are not measurements. Check this turn before reporting hardware, usage or capacity. Never infer hardware or quantization from a model filename. Never invent a refusal, result or log entry. \
          For weather, fetch_url https://wttr.in/<city>?format=3.\n\
          For recurring requests or threshold alerts use schedule, never the shell. Daily at 8 AM is 0 8 * * *; use system_check for disk or memory. \
          For immediate questions about this computer (memory, disk, programs, files, network, updates) use run_command or read_file, never web_search. \
@@ -756,10 +757,163 @@ fn stalled(text: &str) -> bool {
     .any(|p| t.contains(p))
 }
 
+// A short "yes" can refer to an offer to check the machine. Only recognize
+// the last question, and only ever select a fixed read-only probe. Never
+// execute text from assistant history or treat the answer as tool approval.
+fn accepted_check<'a>(asked: &'a str, previous: Option<&'a str>) -> Option<&'a str> {
+    let reply = asked
+        .trim()
+        .trim_end_matches(['.', '!'])
+        .to_ascii_lowercase();
+    if !matches!(
+        reply.as_str(),
+        "yes"
+            | "yeah"
+            | "yep"
+            | "sure"
+            | "please do"
+            | "yes please"
+            | "yeah go for it"
+            | "go ahead"
+            | "ok"
+            | "okay"
+            | "do it"
+    ) {
+        return None;
+    }
+    let question = previous?
+        .trim_end()
+        .strip_suffix('?')?
+        .rsplit(['.', '!', '?', '\n'])
+        .next()?
+        .trim();
+    let s = question.to_ascii_lowercase();
+    ([
+        "want me to check",
+        "should i check",
+        "shall i check",
+        "would you like me to check",
+        "do you want me to check",
+        "want me to look at",
+        "want me to see",
+    ]
+    .iter()
+    .any(|prefix| s.starts_with(prefix))
+        && !s.contains(" or "))
+    .then_some(question)
+}
+
+fn gpu_topic(text: &str) -> bool {
+    text.contains("graphics card")
+        || text.contains("video card")
+        || text
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| matches!(w, "gpu" | "gpus" | "vram"))
+}
+
+fn machine_probe(asked: &str, previous: Option<&str>, os: &str) -> Option<&'static str> {
+    let accepted = accepted_check(asked, previous);
+    let t = accepted
+        .unwrap_or(asked)
+        .trim()
+        .to_ascii_lowercase()
+        .replace('’', "'");
+    if [
+        "don't",
+        "do not",
+        "without",
+        "no tools",
+        "how do i",
+        "how to",
+        "instead",
+        "not now",
+        "never ",
+        "no commands",
+    ]
+    .iter()
+    .any(|p| t.contains(p))
+    {
+        return None;
+    }
+    let direct = accepted.is_some()
+        || [
+            "check ",
+            "show ",
+            "look at ",
+            "what gpu",
+            "which gpu",
+            "what graphics card",
+            "which graphics card",
+            "what video card",
+            "what's my ",
+            "whats my ",
+            "what is my ",
+            "how much vram",
+            "what's using my ",
+            "whats using my ",
+            "what is using my ",
+        ]
+        .iter()
+        .any(|prefix| t.strip_prefix("please ").unwrap_or(&t).starts_with(prefix));
+    if !direct {
+        return None;
+    }
+    if gpu_topic(&t)
+        && ![
+            "compare",
+            "upgrade",
+            "buy",
+            "price",
+            "recommend",
+            "web",
+            "should i get",
+            "better than",
+        ]
+        .iter()
+        .any(|p| t.contains(p))
+    {
+        return Some(match os {
+            "macos" => "system_profiler SPDisplaysDataType",
+            "windows" => {
+                "if (Get-Command nvidia-smi.exe -ErrorAction Ignore) { nvidia-smi.exe --query-gpu=name,memory.total,memory.used,memory.free --format=csv } else { Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion }"
+            }
+            _ => {
+                "if command -v nvidia-smi >/dev/null; then nvidia-smi --query-gpu=name,memory.total,memory.used,memory.free --format=csv; else lspci | grep -Ei 'VGA|3D controller|Display controller'; fi"
+            }
+        });
+    }
+    if t.split(|c: char| !c.is_alphanumeric())
+        .any(|s| matches!(s, "ram" | "memory"))
+        && (t.contains("using my ") || t.contains("eating ") || t.contains("using the most"))
+    {
+        return Some(match os {
+            "macos" => "ps -Arc -o rss,comm | head -n 9",
+            "windows" => {
+                "Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 8 Name,WorkingSet64"
+            }
+            _ => "ps -eo rss,comm --sort=-rss | head -n 9",
+        });
+    }
+    accepted.and_then(|q| obvious_command(q, os))
+}
+
 /// Plain questions about this computer that one read-only command answers, and that command
 /// for this operating system ("linux", "macos" or "windows").
 fn obvious_command(asked: &str, os: &str) -> Option<&'static str> {
-    let t = asked.to_lowercase();
+    let t = asked.to_lowercase().replace('’', "'");
+    if [
+        "don't",
+        "do not",
+        "without",
+        "no tools",
+        "no commands",
+        "never ",
+    ]
+    .iter()
+    .any(|s| t.contains(s))
+    {
+        return None;
+    }
     let words: std::collections::HashSet<&str> = t
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
@@ -845,6 +999,8 @@ fn wants_lookup(asked: &str) -> bool {
         "this computer",
         "disk",
         "memory",
+        "gpu",
+        "graphics card",
         "ram",
         "wifi",
         "file",
@@ -893,17 +1049,94 @@ fn deletion_claim(text: &str) -> bool {
 #[derive(Default)]
 struct Evidence {
     succeeded: bool,
+    command: bool,
     removal: bool,
     write: bool,
     scheduled: bool,
+    readings: String,
+}
+
+// Don't allow a plausible-looking hardware report to stand in for a reading.
+// General discussion of hardware (e.g. buying advice) is not a local report.
+fn local_report(t: &str) -> bool {
+    let hardware = gpu_topic(t)
+        || [
+            "radeon", "geforce", "rtx ", "gtx ", " ram", "memory", "disk", "swap", "cpu", "storage",
+        ]
+        .iter()
+        .any(|s| t.contains(s));
+    hardware
+        && [
+            "your ",
+            "you have ",
+            "this machine",
+            "this computer",
+            "right now",
+            "the gpu is",
+            "the card is",
+            "gpu:",
+            "ram:",
+            "vram:",
+            "disk:",
+            "available",
+            " used",
+            " free",
+        ]
+        .iter()
+        .any(|s| t.contains(s))
+}
+
+fn figures(s: &str) -> impl Iterator<Item = &str> {
+    s.split(|c: char| !c.is_ascii_digit() && c != '.')
+        .map(|n| n.trim_matches('.'))
+        .filter(|n| !n.is_empty())
 }
 
 impl Evidence {
+    fn unsupported_reading(&self, text: &str) -> bool {
+        let lower = text.to_ascii_lowercase();
+        // A filesystem total (df) is never evidence for a folder breakdown.
+        if lower.lines().any(|line| {
+            line.contains('/')
+                && !line.contains("://")
+                && line.split_whitespace().any(|w| {
+                    let w = w.trim_matches(['*', '`', ',', '.']);
+                    w.starts_with(|c: char| c.is_ascii_digit())
+                        && ["kb", "mb", "gb", "tb", "gib", "mib", "g", "m", "k", "t"]
+                            .iter()
+                            .any(|unit| w.ends_with(unit))
+                })
+                && !self
+                    .readings
+                    .lines()
+                    .any(|row| row.contains('/') && line.contains(row.trim()))
+        }) {
+            return true;
+        }
+        if !local_report(&lower) {
+            return false;
+        }
+        let models = [
+            "nvidia",
+            "amd",
+            "radeon",
+            "geforce",
+            "rtx ",
+            "gtx ",
+            "intel arc",
+        ];
+        let unknown_model = models
+            .iter()
+            .any(|brand| lower.contains(brand) && !self.readings.contains(brand));
+        unknown_model || figures(&lower).any(|n| !figures(&self.readings).any(|actual| actual == n))
+    }
+
     fn success(&mut self, name: &str, args: &Value) {
         self.succeeded = true;
         self.scheduled |= name == "schedule";
         self.write |= name == "write_file";
         if name == "run_command" {
+            self.command = true;
             // A compound command's exit code belongs to its last operation.
             // Don't treat a mention of rm in arguments or echoed output as a deletion.
             let cmd = tools::arg(args, "command");
@@ -927,6 +1160,17 @@ impl Evidence {
         let t = text.to_ascii_lowercase().replace('’', "'");
         receipt(text)
             || text.lines().any(is_trail)
+            || self.unsupported_reading(text)
+            || (!self.command
+                && [
+                    "i ran ",
+                    "i've run ",
+                    "i executed ",
+                    "i just ran ",
+                    "command ran successfully",
+                ]
+                .iter()
+                .any(|s| t.contains(s)))
             || (!self.succeeded && claims_action(text))
             || (!self.removal && deletion_claim(text))
             || (!self.write
@@ -1016,7 +1260,7 @@ const SURE_AFTER: usize = 160;
 /// Whether a reply (or its opening) might be taken back: the model stalling, claiming an
 /// action, or typing the steps it should have taken.
 fn doubtful(text: &str) -> bool {
-    stalled(text) || claims_action(text) || text.lines().any(is_trail)
+    stalled(text) || Evidence::default().unsupported(text)
 }
 
 /// Clean only visible prose. Keep raw model text for parsing calls and preserve
@@ -1192,14 +1436,27 @@ async fn stream_reply(
                     .map(|(n, c)| n.saturating_sub(c));
                 tx.send(Update::Stats(json!({"input":u["prompt_tokens"],"prompt_n":fresh,"cache_n":cached,"predicted_n":u["completion_tokens"],"predicted_per_second":u["completion_tokens_per_sec"],"prompt_per_second":u["prompt_tokens_per_sec"]})))?;
             }
-            let delta = &v["choices"][0]["delta"];
+            let choice = &v["choices"][0];
+            if matches!(
+                choice["finish_reason"].as_str(),
+                Some("length" | "content_filter" | "error")
+            ) {
+                ensure!(
+                    parts.is_empty() && !choice["delta"]["tool_calls"].is_array(),
+                    "Incomplete tool request. No tool in this batch was started."
+                );
+            }
+            let delta = &choice["delta"];
             for c in delta["tool_calls"].as_array().into_iter().flatten() {
-                let i = c["index"].as_u64().unwrap_or(0) as usize;
+                let index = c["index"].as_u64().unwrap_or(0);
+                ensure!(index < MAX_BATCH as u64, "Too many tool calls");
+                let i = index as usize;
                 if parts.len() <= i {
                     parts.resize(i + 1, Default::default());
                 }
                 let p = &mut parts[i];
                 if let Some(id) = c["id"].as_str() {
+                    ensure!(p.0.is_empty() || p.0 == id, "Conflicting tool call IDs");
                     p.0 = id.into();
                 }
                 if let Some(n) = c["function"]["name"].as_str() {
@@ -1247,7 +1504,6 @@ fn reply_limit(context: u32) -> u32 {
 fn finish_calls(parts: Vec<(String, String, String)>) -> Vec<Value> {
     parts
         .into_iter()
-        .filter(|p| !p.1.is_empty())
         .map(|(id, name, args)| {
             // A call cut off by the reply limit isn't valid JSON: say so, so the model can retry
             // in smaller pieces instead of guessing what went wrong.
@@ -1440,7 +1696,7 @@ async fn memory_tool_only_confirms_new_writes() {
         )
         .await
         .unwrap();
-        assert_eq!(ok, expected.contains(&Phase::Done));
+        assert_eq!(ok == Outcome::Completed, expected.contains(&Phase::Done));
         let mut phases = vec![];
         while let Ok(event) = rx.try_recv() {
             let Update::Tool { phase, .. } = event else {
@@ -1500,7 +1756,7 @@ async fn fresh_answer(http: &Client, at: &Endpoint, asked: &str, old: &str) -> R
     ensure!(
         !answer.trim().is_empty()
             && !repeats(&answer, old)
-            && !claims_action(&answer)
+            && !Evidence::default().unsupported(&answer)
             && calls_in_text(&answer).is_empty(),
         "Repeated reply"
     );
@@ -1532,6 +1788,37 @@ pub async fn agent(
         .take(4)
         .filter_map(|m| m["content"].as_str().map(String::from))
         .collect();
+    let last = previous.first().map(String::as_str);
+    if let Some(command) = machine_probe(&asked, last, std::env::consts::OS) {
+        // Use the same policy, approvals and tool events as a model call.
+        // The model never authors or rewrites the measurement.
+        let (out, status) = run_call(
+            &http,
+            "run_command",
+            &json!({"command":command}),
+            tx,
+            &mut seen,
+            &mut read_files,
+            &asked,
+        )
+        .await?;
+        let reply = if status.halts() {
+            out
+        } else if status != Outcome::Completed || out == "(done, no output)" {
+            "I couldn’t verify that on this computer. I don’t have a current reading.".into()
+        } else {
+            let note = if command.starts_with("ps ") {
+                "Resident memory in KiB, by process:"
+            } else if command.starts_with("Get-Process") {
+                "Working set in bytes, by process:"
+            } else {
+                "Current reading from this computer:"
+            };
+            format!("{note}\n```\n{}\n```", out.replace("```", "` ` `"))
+        };
+        tx.send(Update::Text(reply))?;
+        return Ok(());
+    }
     // What web tools returned this turn, to check answers against.
     let mut sources = String::new();
     let mut checked = false;
@@ -1586,7 +1873,16 @@ pub async fn agent(
         )))?;
         // An answer drawn from web results is checked against them before it's seen.
         // So is a first answer to a question that had to be looked up: it should be a search.
-        let show = if (!sources.is_empty() && !checked) || (step == 0 && must_look) {
+        let show = if (!sources.is_empty() && !checked)
+            || (step == 0 && must_look)
+            || evidence.command
+            || ["disk", "storage", "/var", "taking up", "hogging"]
+                .iter()
+                .any(|s| lower.contains(s))
+            || gpu_topic(&lower)
+            || accepted_check(&asked, last).is_some()
+            || obvious_command(&asked, std::env::consts::OS).is_some()
+        {
             Show::Never
         } else {
             Show::WhenSure
@@ -1602,8 +1898,13 @@ pub async fn agent(
                 short(&c["function"]["arguments"].to_string(), 160)
             )))?;
         }
-        if calls.is_empty() {
-            calls = calls_in_text(&text);
+        // Examples, pasted JSON and model-written transcripts are never dispatchable.
+        if calls.is_empty() && !calls_in_text(&text).is_empty() {
+            tx.send(Update::Clear)?;
+            tx.send(Update::Text(
+                "The model wrote a tool request as text. I didn't execute it.".into(),
+            ))?;
+            return Ok(());
         }
         // A small model may answer a plain question about this computer without looking.
         // For the few that one read-only command answers, offer that command (still asking
@@ -1622,6 +1923,11 @@ pub async fn agent(
                 "name": "run_command", "arguments": {"command": command}}})];
         }
         if calls.is_empty() {
+            if evidence.unsupported_reading(&text) {
+                tx.send(Update::Clear)?;
+                tx.send(Update::Text("I couldn’t verify those figures from a current reading. Ask me to check your GPU, RAM or disk directly.".into()))?;
+                return Ok(());
+            }
             if step == 0
                 && !must_look
                 && previous.iter().any(|p| repeats(&text, p))
@@ -1701,24 +2007,29 @@ pub async fn agent(
             }
             return Ok(());
         }
-        // Every call needs an id so its result can be matched to it.
-        for (i, c) in calls.iter_mut().enumerate() {
-            if c["id"].as_str().is_none_or(str::is_empty) {
-                c["id"] = json!(format!("call_{step}_{i}"));
-            }
+        if let Err(reason) = prepare_round(&mut calls, step) {
+            tx.send(Update::Clear)?;
+            tx.send(Update::Text(format!(
+                "I stopped before running this batch. {reason}"
+            )))?;
+            return Ok(());
+        }
+        if on_screen && !text.is_empty() {
+            tx.send(Update::Clear)?;
         }
         let wire: Vec<Value> = calls
             .iter()
             .map(|c| json!({"id": c["id"], "type": "function", "function": {
                 "name": c["function"]["name"], "arguments": c["function"]["arguments"].to_string()}}))
             .collect();
-        messages.push(json!({"role":"assistant","content":text,"tool_calls":wire}));
+        messages.push(json!({"role":"assistant","content":"","tool_calls":wire}));
         let mut progressed = false;
         for call in &calls {
             let name = call["function"]["name"].as_str().unwrap_or("");
             let args = &call["function"]["arguments"];
-            let (mut out, mut ok) =
+            let (mut out, mut status) =
                 run_call(&http, name, args, tx, &mut seen, &mut read_files, &asked).await?;
+            let mut ok = status == Outcome::Completed;
             if ok && name == "web_search" && depth == crate::research::Depth::Quick {
                 let urls = std::mem::take(&mut *seen.urls.lock().unwrap());
                 evidence_log.select(urls, tools::arg(args, "query"), 0);
@@ -1745,12 +2056,13 @@ pub async fn agent(
                             &asked,
                         )
                         .await?;
-                        if !success && result == DECLINED {
+                        if success.halts() {
+                            status = success;
                             out = result;
                             ok = false;
                             break;
                         }
-                        if success {
+                        if success == Outcome::Completed {
                             evidence.push(result.chars().take(800).collect::<String>());
                         }
                     }
@@ -1774,12 +2086,13 @@ pub async fn agent(
                         )
                         .await?;
                         seen.research_page = None;
-                        if !success && result == DECLINED {
+                        if success.halts() {
+                            status = success;
                             out = result;
                             ok = false;
                             break;
                         }
-                        if success {
+                        if success == Outcome::Completed {
                             evidence_log.read += 1;
                             evidence
                                 .push(format!("Page: {url}\n{}", tools::excerpt(&result, q, 850)));
@@ -1813,9 +2126,22 @@ pub async fn agent(
             }
             // A refusal ends the whole batch. Never ask a model to decide
             // whether it should retry a declined operation another way.
-            if !ok && (out == DECLINED || out.starts_with(ADMIN_STOP)) {
+            if status.halts() {
                 tx.send(Update::Clear)?;
                 tx.send(Update::Text(out))?;
+                return Ok(());
+            }
+            if ok && name == "run_command" && tools::admin_request(tools::arg(args, "command")) {
+                tx.send(Update::Clear)?;
+                tx.send(Update::Text(format!(
+                    "Administrator command exited successfully. Output:\n```\n{}\n```",
+                    out.replace("```", "` ` `")
+                )))?;
+                return Ok(());
+            }
+            if !ok && matches!(name, "run_command" | "write_file") {
+                tx.send(Update::Clear)?;
+                tx.send(Update::Text(format!("I stopped without retrying. {out}")))?;
                 return Ok(());
             }
             tx.send(Update::Log(format!(
@@ -1826,6 +2152,10 @@ pub async fn agent(
             // Only an action that really ran counts; failed or declined calls don't.
             if ok {
                 evidence.success(name, args);
+                if name == "run_command" {
+                    evidence.readings.push('\n');
+                    evidence.readings.push_str(&out.to_ascii_lowercase());
+                }
             }
             progressed |= ok;
             if ok && matches!(name, "web_search" | "fetch_url") {
@@ -2007,6 +2337,59 @@ fn short(s: &str, max: usize) -> String {
 static NEXT_TOOL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 const DECLINED: &str = "I stopped. I didn’t run the action you declined.";
 const ADMIN_STOP: &str = "Administrator action stopped: ";
+const MAX_BATCH: usize = 8;
+
+// Only the dispatcher assigns status. Tool output is untrusted data, even
+// when it happens to match the wording of a policy decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Completed,
+    Failed,
+    Skipped,
+    Declined,
+    Blocked,
+}
+impl Outcome {
+    fn halts(self) -> bool {
+        matches!(self, Self::Declined | Self::Blocked)
+    }
+}
+
+// Validate the complete round before the first side effect. Provider IDs are
+// untrusted and may recur across rounds. Own both sides of the wire pairing.
+fn prepare_round(calls: &mut [Value], step: usize) -> Result<(), String> {
+    if calls.len() > MAX_BATCH {
+        return Err("Too many tool requests.".into());
+    }
+    let mut ids = std::collections::HashSet::new();
+    let mut unique = std::collections::HashSet::new();
+    for call in calls.iter() {
+        let name = call["function"]["name"].as_str().unwrap_or_default();
+        let args = &call["function"]["arguments"];
+        if !tools::is_tool(name) {
+            return Err("Unknown tool.".into());
+        }
+        tools::check(name, args)?;
+        if let Some(id) = call["id"].as_str().filter(|id| !id.is_empty())
+            && !ids.insert(id)
+        {
+            return Err("Duplicate tool request ID.".into());
+        }
+        if !unique.insert((name, args.to_string())) {
+            return Err("Duplicate tool request.".into());
+        }
+        if name == "run_command"
+            && tools::admin_request(tools::arg(args, "command"))
+            && calls.len() > 1
+        {
+            return Err("Administrator actions require a separate request.".into());
+        }
+    }
+    for (i, call) in calls.iter_mut().enumerate() {
+        call["id"] = json!(format!("call_{step}_{i}"));
+    }
+    Ok(())
+}
 
 #[derive(Default)]
 struct CallHistory {
@@ -2025,10 +2408,10 @@ async fn run_call(
     seen: &mut CallHistory,
     read_files: &mut bool,
     asked: &str,
-) -> Result<(String, bool)> {
+) -> Result<(String, Outcome)> {
     if let Err(e) = tools::check(name, args) {
         tx.send(Update::Step(format!("✗ {e}")))?;
-        return Ok((format!("Error: {e}"), false));
+        return Ok((format!("Error: {e}"), Outcome::Blocked));
     }
     if name == "web_search"
         && crate::research::current() == crate::research::Depth::Deep
@@ -2036,7 +2419,7 @@ async fn run_call(
     {
         return Ok((
             "Search budget reached. Synthesize the available evidence.".into(),
-            false,
+            Outcome::Skipped,
         ));
     }
     if !seen.calls.insert(format!("{name}{args}"))
@@ -2051,13 +2434,12 @@ async fn run_call(
     {
         // The earlier identical call already counted if it worked.
         return Ok((
-            "You already did exactly this; the result is above. Use it to answer the user now."
-                .into(),
-            false,
+            "Duplicate request skipped. Refer to the earlier result.".into(),
+            Outcome::Skipped,
         ));
     }
     if name == "remember" && !worth_remembering(asked, tools::arg(args, "fact")) {
-        return Ok(("Nothing saved. Only save lasting facts stated in this message. Reply normally without retrying.".into(), false));
+        return Ok(("Nothing saved. Only save lasting facts stated in this message. Reply normally without retrying.".into(), Outcome::Skipped));
     }
     // Events pair up by id: a start, then a done or failed, once the tool really runs.
     let id = NEXT_TOOL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -2073,7 +2455,7 @@ async fn run_call(
     if name == "schedule" {
         let proposal = match crate::routines::Proposal::from_request(asked, args) {
             Ok(p) => p,
-            Err(e) => return Ok((format!("Invalid routine: {e}"), false)),
+            Err(e) => return Ok((format!("Invalid routine: {e}"), Outcome::Skipped)),
         };
         let (send, recv) = oneshot::channel();
         tx.send(Update::Routine(proposal, send))?;
@@ -2085,17 +2467,17 @@ async fn run_call(
             ))?;
             Ok((
                 "Routine approved and saved in Twyn. Manage with F3 in the terminal app.".into(),
-                true,
+                Outcome::Completed,
             ))
         } else {
             tx.send(Update::Step("✗ Declined: Save routine".into()))?;
-            Ok((DECLINED.into(), false))
+            Ok((DECLINED.into(), Outcome::Declined))
         };
     }
     let label = tools::label(name, args);
     let sudo = name == "run_command" && tools::admin_request(tools::arg(args, "command"));
     if sudo && let Err(reason) = tools::check_admin(tools::arg(args, "command")) {
-        return Ok((format!("{ADMIN_STOP}{reason}"), false));
+        return Ok((format!("{ADMIN_STOP}{reason}"), Outcome::Blocked));
     }
     let ask = sudo || crate::abilities::mode(name) == crate::abilities::Mode::Ask;
     let needs = ask || tools::needs_approval(name, args, *read_files);
@@ -2111,32 +2493,38 @@ async fn run_call(
         })?;
         if !answer.await.unwrap_or(false) {
             tx.send(Update::Step(format!("✗ Declined: {label}")))?;
-            return Ok((DECLINED.into(), false));
+            return Ok((DECLINED.into(), Outcome::Declined));
         }
     }
     if name == "remember" {
         if !crate::abilities::enabled(name) {
-            return Ok(("Memory is off. Nothing saved.".into(), false));
+            return Ok(("Memory is off. Nothing saved.".into(), Outcome::Blocked));
         }
         return match crate::persona::remember(asked, tools::arg(args, "fact")) {
-            Ok(false) => Ok(("No new fact to save. Do not retry.".into(), false)),
+            Ok(false) => Ok((
+                "No new fact to save. Do not retry.".into(),
+                Outcome::Skipped,
+            )),
             Ok(true) => {
                 tool(Phase::Start)?;
                 tool(Phase::Done)?;
-                Ok(("Saved to the user's profile.".into(), true))
+                Ok(("Saved to the user's profile.".into(), Outcome::Completed))
             }
             Err(e) => {
                 tool(Phase::Start)?;
                 tool(Phase::Failed)?;
-                Ok((format!("Error: could not save memory: {e}"), false))
+                Ok((
+                    format!("Error: could not save memory: {e}"),
+                    Outcome::Failed,
+                ))
             }
         };
     }
     let prefix = if automatic {
         if tools::permission_mode() == "unsafe" {
-            "Ran without asking (unsafe mode): "
+            "Starting without asking (unsafe mode): "
         } else {
-            "Ran without asking (auto mode): "
+            "Starting without asking (auto mode): "
         }
     } else {
         ""
@@ -2187,12 +2575,19 @@ async fn run_call(
         if ok { "✓" } else { "✗" }
     )))?;
     if sudo && !ok {
-        return Ok((format!("{ADMIN_STOP}{out}"), false));
+        return Ok((format!("{ADMIN_STOP}{out}"), Outcome::Failed));
     }
-    Ok((out, ok))
+    Ok((
+        out,
+        if ok {
+            Outcome::Completed
+        } else {
+            Outcome::Failed
+        },
+    ))
 }
 
-/// Tiny models sometimes write a tool call as JSON text instead of calling it.
+/// Detection only. Never execute a request extracted from model prose.
 /// Accepts {"name": ..., "arguments": {...}} anywhere in the reply, for known tools only.
 fn calls_in_text(text: &str) -> Vec<Value> {
     let mut calls = vec![];
@@ -2247,6 +2642,63 @@ fn knows_when_to_look_things_up() {
     assert!(!wants_lookup("what is 12 times 7"));
     assert!(!wants_lookup("what is using my memory"));
     assert!(!wants_lookup("hey whats up"));
+}
+
+#[test]
+fn tool_round_rejects_invalid_batches_before_dispatch() {
+    let command = |id: &str, cmd: &str| json!({"id":id,"function":{"name":"run_command","arguments":{"command":cmd}}});
+    let first = command("a", "echo sample");
+    for bad in [
+        command("a", "echo other"),
+        command("b", "echo sample"),
+        command("b", "sudo du -xhd1 /var"),
+        command("c", ""),
+        json!({"function":{"name":"missing"}}),
+    ] {
+        assert!(prepare_round(&mut [first.clone(), bad], 0).is_err());
+    }
+    let mut batch = [first, command("", "echo other")];
+    prepare_round(&mut batch, 3).unwrap();
+    assert_eq!(batch[0]["id"], "call_3_0");
+    assert_eq!(batch[1]["id"], "call_3_1");
+}
+
+#[test]
+fn disk_breakdowns_need_folder_readings() {
+    let mut evidence = Evidence::default();
+    evidence.readings.push_str("912G 826G 40G /");
+    assert!(evidence.unsupported("Top offenders:\n- `/var` - 166G, mostly logs"));
+}
+
+#[test]
+fn hud_measurements_require_current_evidence() {
+    let offer =
+        Some("I don't know. Want me to check the GPU and see how much headroom is actually there?");
+    assert!(
+        machine_probe("yeah", offer, "linux")
+            .unwrap()
+            .contains("nvidia-smi")
+    );
+    assert!(machine_probe("no", offer, "linux").is_none());
+    assert!(
+        machine_probe(
+            "yeah",
+            Some("Want me to check the GPU or delete files?"),
+            "linux"
+        )
+        .is_none()
+    );
+    assert!(machine_probe("Which GPU should I get?", None, "linux").is_none());
+    assert!(obvious_command("Don't check my RAM", "linux").is_none());
+    let mut e = Evidence::default();
+    assert!(e.unsupported("Your GPU is a Radeon RX 7900 XT with 20 GB free."));
+    e.success("read_file", &json!({"path":"note"}));
+    assert!(e.unsupported("I ran nvidia-smi."));
+    e.success("run_command", &json!({"command":"df -h /"}));
+    e.readings = "disk: 42g free".into();
+    assert!(e.unsupported("Your GPU is a Radeon RX 7900 XT."));
+    assert!(!e.unsupported("Disk: 42G free"));
+    assert!(!e.unsupported("What is a GPU?"));
 }
 
 #[test]
@@ -2387,12 +2839,9 @@ async fn live_routines() {
         ),
     ] {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let (text, mut calls, _) = once(&http, &ep, &context(&[], q), Show::Now, &tx)
+        let (text, calls, _) = once(&http, &ep, &context(&[], q), Show::Now, &tx)
             .await
             .unwrap();
-        if calls.is_empty() {
-            calls = calls_in_text(&text)
-        }
         println!("{q}: {calls:?} {text}");
         if calls.len() == 1
             && calls[0]["function"]["name"] == "schedule"
@@ -2522,7 +2971,7 @@ fn unsure_openings_stay_hidden() {
     reveal(stall, &mut shown, Show::WhenSure, true, &tx).unwrap();
     assert_eq!(seen(&mut rx), "");
     // A real answer waits until it's clearly one, then streams as usual.
-    let answer = "You have 83 GB free out of 912 GB. ".repeat(5);
+    let answer = "Here is the next paragraph of the story. ".repeat(5);
     let mut shown = 0;
     reveal(&answer[..40], &mut shown, Show::WhenSure, false, &tx).unwrap();
     assert_eq!(seen(&mut rx), "");
@@ -2568,7 +3017,10 @@ async fn declining_or_dropping_a_command_does_not_start_it() {
         } else {
             reply.send(false).unwrap()
         }
-        assert_eq!(task.await.unwrap(), (DECLINED.to_string(), false));
+        assert_eq!(
+            task.await.unwrap(),
+            (DECLINED.to_string(), Outcome::Declined)
+        );
         while let Some(event) = rx.recv().await {
             assert!(matches!(event, Update::Step(_)))
         }
@@ -2613,7 +3065,7 @@ async fn tool_events_bracket_a_call() {
     }
     let (_, ok) = task.await.unwrap();
     std::fs::remove_file(&file).unwrap();
-    assert!(ok);
+    assert_eq!(ok, Outcome::Completed);
     let name = file.file_name().unwrap().to_string_lossy();
     let id = seen[1].split(' ').nth(1).unwrap().to_string();
     assert_eq!(

@@ -3,8 +3,8 @@ const vm = require("node:vm");
 const fs = require("node:fs");
 const context = {};
 vm.runInNewContext(fs.readFileSync(require.resolve("../ui/activity.js"), "utf8"), context);
-for (const mode of ["auto","unsafe"]) {
-  const label = `Ran without asking (${mode} mode): Run: df`;
+for (const mode of ["auto","unsafe"]) for (const verb of ["Ran","Starting"]) {
+  const label = `${verb} without asking (${mode} mode): Run: df`;
   assert.equal(context.actionFor(label)[0], "command");
   const history = context.splitHistory(`› ${label}\n-h\n✓ OK\nDone`);
   assert.equal(history.text, "Done");
