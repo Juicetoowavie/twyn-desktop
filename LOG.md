@@ -6,3 +6,4 @@
 2026-12-21 08:25 | Twyn (desktop, local) | Streamed matching conversations and animation state, grouped Settings and fixed composer click handling.
 2026-12-21 08:35 | Twyn (desktop, local) | Prevented chat ID reuse and late saves, disconnected the HUD in Lockdown, improved terminal context and permission feedback, and updated tour directions.
 2026-12-21 08:35 | Twyn (desktop, local) | Verified Linux profile migration from 0.0.2-alpha, first run, restart, tour dismissal and permission levels.
+2026-12-21 08:40 | Twyn (desktop, local) | Added native build, test and isolated startup checks for supported desktop and terminal platforms.
