@@ -69,7 +69,7 @@ function rgb(hex) {
  * Draw one frame of a spinning solid. `orb` is a hex color for the glowing heart, or null.
  * `turn` is the rotation in radians.
  */
-function drawSolid(canvas, shape, turn, color, orb, scale = 1, pitch = turn * 0.6 + 0.5, light = 0) {
+function drawSolid(canvas, shape, turn, color, orb, scale = 1, pitch = turn * 0.6 + 0.5, light = 0, glow = 1) {
   const dpr = canvas.classList.contains("twyn-glass") ? 2 : window.devicePixelRatio || 1;
   const w = canvas.clientWidth, h = canvas.clientHeight;
   if (!w || !h) return;
@@ -83,8 +83,8 @@ function drawSolid(canvas, shape, turn, color, orb, scale = 1, pitch = turn * 0.
     const [or, og, ob] = rgb(orb);
     const pulse = 1 + 0.1 * Math.sin(turn * 2.4) + 0.45 * light;
     const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r * 0.75 * pulse);
-    g.addColorStop(0, "rgba(255,255,255,0.95)");
-    g.addColorStop(0.25, `rgba(${or},${og},${ob},0.75)`);
+    g.addColorStop(0, `rgba(255,255,255,${.95 * glow})`);
+    g.addColorStop(0.25, `rgba(${or},${og},${ob},${.75 * glow})`);
     g.addColorStop(1, `rgba(${or},${og},${ob},0)`);
     ctx.fillStyle = g;
     ctx.beginPath();

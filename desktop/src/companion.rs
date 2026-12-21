@@ -85,11 +85,11 @@ fn active() -> Option<String> {
 
 #[tauri::command]
 pub fn scene() -> Value {
+    let preview = cfg!(debug_assertions) && std::env::var_os("TWYN_PREVIEW").is_some();
     if twyn::lockdown::enabled() {
-        return json!({"lockdown": true});
+        return json!({"lockdown": true, "preview":preview});
     }
-    let mut info =
-        json!({"preview":cfg!(debug_assertions)&&std::env::var_os("TWYN_PREVIEW").is_some()});
+    let mut info = json!({"preview":preview});
     #[cfg(target_os = "linux")]
     if let Some(settings) = cinnamon() {
         let data = glib::home_dir().join(".local/share");

@@ -187,15 +187,48 @@ function tumble(turn, pitch) {
   return [m, t];
 }
 
-// Both renderers advance from the last pose, even when the activity changes mid-turn.
-function animateGlass(canvas, speed, draw, dispose) {
-  const spin = new Spin({ base: speed });
+// Keep the wake cycle across renderer switches and separate from tool animations.
+class WakeLight {
+  status = "idle";
+  progress = 0;
+  level = 0;
+  phase = 0;
+  light = 0;
+  energy = 0;
+
+  update({status, percent, stage}) {
+    if (status === "loading") {
+      if (this.status !== "loading") this.progress = this.phase = 0;
+      // A finished download is only the first part of starting a model.
+      const loading = /^(loading the model|waking )/i.test(stage || "");
+      const part = Math.min(1, Math.max(0, (percent || 0) / 100));
+      this.progress = Math.max(this.progress, loading ? .18 + .82 * part : .18 * part);
+    }
+    this.status = status;
+    if (reducedMotion) this.step(0);
+  }
+
+  step(dt) {
+    const ready = this.status === "ready", loading = this.status === "loading";
+    const target = ready ? 1 : loading ? .19 + .65 * this.progress : 0;
+    const rate = target < this.level ? 5 : ready ? 1.9 : 1.15;
+    this.level += (target - this.level) * (reducedMotion ? 1 : 1 - Math.exp(-rate * dt));
+    if (this.level < .002 && !target) this.level = 0;
+    // Start with a slow blink. Between pulses the core holds more light as it fills.
+    this.phase += dt * (2.9 + 1.4 * this.level);
+    const pulse = .5 - .5 * Math.cos(this.phase);
+    const depth = reducedMotion ? 0 : Math.max(0, 1 - this.level) ** 2;
+    this.light = this.level * (1 - depth * (1 - pulse));
+    this.energy = this.level * this.level;
+  }
+}
+
+function animateGlass(canvas, speed, draw, dispose, wake) {
+  const spin = new Spin({ base: speed, chat: !!wake });
   let activity = 0, target = 0, phase = 0, light = 0, flash = 0;
   let voice = 0, beat = 0, momentum = 0;
   let last = performance.now(), raf;
-  // How lit it is (its model asleep: nearly dark; waking: rising with real progress).
-  let rest = 1, restTarget = 1;
-  const paint = () => draw(spin.yaw, spin.pitch, rest * (0.78 + 0.17 * activity + 0.12 * Math.sin(phase)), light);
+  const paint = () => draw(spin.yaw, spin.pitch, (wake?.light ?? 1) * (0.78 + 0.17 * activity + 0.12 * Math.sin(phase)), light);
 
   function frame(now) {
     // Performance mode: half the frames.
@@ -203,7 +236,7 @@ function animateGlass(canvas, speed, draw, dispose) {
     const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
     last = now;
     activity += (target - activity) * (1 - Math.exp(-5 * dt));
-    rest += (restTarget - rest) * (1 - Math.exp(-2 * dt));
+    wake?.step(dt);
     phase += dt * (1.6 + 2.6 * activity);
     // Merge closely spaced text updates into a soft beat, without queuing flashes.
     const pulse = voice * (0.7 + 0.3 * Math.cos((now - beat) * Math.PI / 200));
@@ -213,7 +246,7 @@ function animateGlass(canvas, speed, draw, dispose) {
     momentum += (2.8 * voice - momentum) * (1 - Math.exp(-dt * (voice > 0.2 ? 1.35 : 0.9)));
     voice *= Math.exp(-6 * dt);
     flash *= Math.exp(-3 * dt);
-    spin.step(dt, speed * 0.3 * activity + momentum);
+    spin.step(dt, speed * 0.3 * activity + (wake ? .32 : 1) * momentum, wake?.energy);
     paint();
     if (!reducedMotion) raf = requestAnimationFrame(frame);
   }
@@ -229,20 +262,19 @@ function animateGlass(canvas, speed, draw, dispose) {
       voice = 1;
     },
     busy(on) { target = on ? 1 : 0; },
-    /** How lit it is, 0 to 1 (its model asleep or waking). */
-    rest(level) { restTarget = level; },
+    repaint: paint,
     stop() { detach?.(); cancelAnimationFrame(raf); dispose?.(); },
   };
 }
 
-function lightweightGlass(canvas, { shape = "icosahedron", color = "#9fe0ff", speed = 0.6, zoom = 1 } = {}) {
+function lightweightGlass(canvas, { shape = "icosahedron", color = "#9fe0ff", speed = 0.6, zoom = 1, wake } = {}) {
   // The silhouette is inside the fragment shader, not at a triangle boundary.
   // Supersample the small chat canvas instead of multisampling the full quad.
   const chat = canvas.classList.contains("twyn-glass");
   const gl = canvas.getContext("webgl", { premultipliedAlpha: true, antialias: false, alpha: true });
   if (!gl) {
     return animateGlass(canvas, speed, (yaw, pitch, breath, light) =>
-      drawSolid(canvas, shape, yaw, "#e8edf2", color, 1, pitch, light));
+      drawSolid(canvas, shape, yaw, "#e8edf2", color, 1, pitch, light, wake ? Math.min(1, breath + light) : 1), null, wake);
   }
   const compile = (type, src) => {
     const s = gl.createShader(type);
@@ -353,7 +385,7 @@ function lightweightGlass(canvas, { shape = "icosahedron", color = "#9fe0ff", sp
       gl.uniform1i(n("glow"), 1);
       gl.uniform1f(n("strength"), 0.95 + 0.8 * light);
     });
-  }, () => gl.getExtension("WEBGL_lose_context")?.loseContext());
+  }, () => gl.getExtension("WEBGL_lose_context")?.loseContext(), wake);
 }
 
 
@@ -401,6 +433,8 @@ window.addEventListener("twyn-character-ready", () => { characterFactory = windo
 function glass(canvas, options = {}) {
   if (!canvas.classList.contains("twyn-glass")) return lightweightGlass(canvas, options);
 
+  const wake = new WakeLight();
+  options = { ...options, wake };
   const words = twynWords(canvas.parentElement);
   let current = null, usingWorld = false, stopped = false, doing = null;
   const wanted = () => !!characterFactory && !visuals.lite;
@@ -429,14 +463,10 @@ function glass(canvas, options = {}) {
     }
     if (doing) activity(...doing);
   }
-  let woke = 0;
-  const restLevel = (kind) => (kind === "asleep" ? 0.06 : kind === "waking" ? 0.06 + 0.94 * woke : 1);
   function activity(kind, text = "") {
     doing = [kind, text];
-    if (kind !== "waking") woke = 0;
     if (usingWorld) current?.activity?.(kind, text);
     else {
-      current?.rest?.(restLevel(kind));
       // The lightweight glass doesn't change form: its words sit just above it.
       words.place(canvas.clientWidth / 2, canvas.clientHeight * 0.2);
       words.say(text);
@@ -449,11 +479,9 @@ function glass(canvas, options = {}) {
 
   return {
     activity,
-    /** Real progress of its model waking, 0 to 1. */
-    wake(progress) {
-      woke = Math.max(0, Math.min(1, progress));
-      if (usingWorld) current?.wake?.(woke);
-      else if (doing?.[0] === "waking") current?.rest?.(restLevel("waking"));
+    engine(state) {
+      wake.update(state);
+      if (reducedMotion) current?.repaint?.();
     },
     strike() { current?.strike(); },
     speak() { current?.speak(); },

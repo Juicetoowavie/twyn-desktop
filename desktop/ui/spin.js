@@ -3,10 +3,15 @@ const motion = Object.freeze({
   dragAngle: 1.55, // turn for one body width of pointer travel
   maxSpeed: 4.2, response: 14, friction: 1.55, tap: 1.8,
 });
+// Chat is a small, close-up object. Keep the desktop object's tuning independent.
+const chatMotion = Object.freeze({
+  dragAngle: .88, maxSpeed: 1.85, response: 8, friction: 1.8, tap: .72,
+});
 
 // `var` also exports this class when Cinnamon loads it as a GJS module.
 var Spin = class Spin {
-  constructor({ base = 0.5 } = {}) {
+  constructor({ base = 0.5, chat = false } = {}) {
+    this.motion = chat ? chatMotion : motion;
     this.base = base;
     this.yaw = Math.random() * 6;
     this.pitch = this.yaw * 0.6 + 0.5;
@@ -19,6 +24,7 @@ var Spin = class Spin {
     this.idle = this.vx = this.vy = this.dx = this.dy = 0;
   }
   drag(x, y, width) {
+    const motion = this.motion;
     const scale = motion.dragAngle / Math.max(1, width);
     this.dx += x * scale;
     this.dy += y * scale;
@@ -28,6 +34,7 @@ var Spin = class Spin {
     this.dy /= limit;
   }
   release(tapped, cancelled) {
+    const motion = this.motion;
     this.held = false;
     if (cancelled) this.vx = this.vy = 0;
     else if (tapped) {
@@ -35,26 +42,30 @@ var Spin = class Spin {
       this.vy = -motion.tap * 0.3;
     } else {
       // Include the final movement even if pointerup came before the next frame.
-      this.vx = (this.vx + this.dx * motion.response) / 2;
-      this.vy = (this.vy + this.dy * motion.response) / 2;
+      const carry = motion === chatMotion ? .28 : .5;
+      this.vx += (this.dx * motion.response - this.vx) * carry;
+      this.vy += (this.dy * motion.response - this.vy) * carry;
     }
   }
-  step(dt, target = 0) {
+  step(dt, target = 0, energy = 1) {
     if (dt <= 0) return;
+    const motion = this.motion;
     this.extra += (target - this.extra) * (1 - Math.exp(-4 * dt));
     if (this.held) {
       const follow = 1 - Math.exp(-motion.response * dt);
-      this.vx = this.dx * follow / dt;
-      this.vy = this.dy * follow / dt;
-      this.dx *= 1 - follow;
-      this.dy *= 1 - follow;
+      // Accelerate into a drag instead of snapping to the pointer's speed.
+      const response = motion === chatMotion ? 1 - Math.exp(-15 * dt) : 1;
+      this.vx += (this.dx * follow / dt - this.vx) * response;
+      this.vy += (this.dy * follow / dt - this.vy) * response;
+      this.dx -= this.vx * dt;
+      this.dy -= this.vy * dt;
     } else {
       const decay = Math.exp(-motion.friction * dt);
       this.vx *= decay;
       this.vy *= decay;
       this.idle += (1 - this.idle) * (1 - Math.exp(-1.2 * dt));
     }
-    const tumble = (this.base + this.extra) * this.idle;
+    const tumble = (this.base + this.extra) * this.idle * energy;
     const x = this.vx + tumble, y = this.vy + tumble * 0.6;
     const scale = dt / Math.max(1, Math.hypot(x, y) / motion.maxSpeed);
     this.yaw += x * scale;

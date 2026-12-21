@@ -1,0 +1,57 @@
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const fs = require("node:fs");
+const context = vm.createContext({ reducedMotion: false, window: { addEventListener() {} } });
+for (const script of ["spin", "glass"]) {
+  vm.runInContext(fs.readFileSync(require.resolve(`../ui/${script}.js`), "utf8"), context);
+}
+const { Spin, WakeLight } = vm.runInContext("({Spin, WakeLight})", context);
+for (const hz of [30, 60, 120, 144]) {
+  const spin = new Spin({ chat: true, base: .34 });
+  spin.grab();
+  for (let frame = 0; frame < hz; frame++) {
+    const { yaw, pitch } = spin;
+    spin.drag(500, 500, 100);
+    spin.step(1 / hz);
+    const speed = hz * Math.hypot(spin.yaw - yaw, spin.pitch - pitch);
+    assert.ok(speed <= 1.851);
+    if (!frame) assert.ok(speed < .7);
+  }
+  spin.release(false, false);
+  const yaw = spin.yaw;
+  for (let i = 0; i < hz; i++) spin.step(1 / hz);
+  assert.ok(spin.yaw - yaw > .4 && spin.yaw - yaw < 1);
+  assert.ok(Math.hypot(spin.vx, spin.vy) < .32);
+
+  const wake = new WakeLight();
+  const advance = seconds => {
+    for (let i = 0; i < seconds * hz; i++) wake.step(1 / hz);
+  };
+  assert.equal(wake.light, 0);
+  wake.update({status:"loading"});
+  advance(1);
+  const blink = wake.light;
+  advance(1);
+  assert.ok(blink > .09 && wake.light < blink);
+  wake.update({status:"loading", stage:"Loading the model", percent:80});
+  advance(3);
+  assert.ok(wake.light > .57 && wake.light < .8);
+  const progress = wake.progress;
+  wake.update({status:"loading", percent:0});
+  assert.equal(wake.progress, progress);
+  wake.update({status:"ready"});
+  advance(3);
+  assert.ok(wake.light > .99 && wake.energy > .99);
+  wake.update({status:"asleep"});
+  advance(2);
+  assert.equal(wake.energy, 0);
+  assert.equal(wake.light, 0);
+}
+context.reducedMotion = true;
+const still = new WakeLight();
+still.update({ status:"loading", stage:"Waking TabbyAPI", percent:50 });
+const value = still.light;
+still.step(.5);
+assert.equal(still.light, value);
+still.update({ status:"ready" });
+assert.equal(still.light, 1);

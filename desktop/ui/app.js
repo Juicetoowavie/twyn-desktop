@@ -58,6 +58,7 @@ listen("setup_error", ({ payload }) => {
 
 function showEngine() {
   const e = state.engine;
+  state.body?.engine(e);
   const status = $(".status");
   status.className = `status ${e.status}`;
   $(".status-text").textContent =
@@ -400,7 +401,8 @@ function showLook(look) {
   // A fresh canvas: a WebGL canvas can't be reused once its context is released.
   const old = $(".chat-dock .twyn-glass"), canvas = h("canvas", { class: "twyn-glass", "aria-hidden": "true" });
   old.replaceWith(canvas);
-  state.body = glass(canvas, { shape: look.shape, color: look.color, speed: 0.5, zoom: 0.75 });
+  state.body = glass(canvas, { shape: look.shape, color: look.color, speed: .34, zoom: 0.75 });
+  state.body.engine(state.engine);
   state.bodyKey = key;
   // A new body picks up what the old one was doing.
   const doing = state.doing;
@@ -417,10 +419,9 @@ const awake = () => state.engine.status === "ready";
  */
 function resting() {
   const e = state.engine;
-  if (e.status === "asleep" || e.status === "error") act("asleep", "asleep");
+  if (e.status === "asleep" || e.status === "error" || e.status === "idle") act("asleep", "asleep");
   else if (e.status === "loading") {
     act("waking", "waking up");
-    if (e.percent != null) state.body?.wake?.(e.percent / 100);
   } else if (awake() && state.running && !state.live?.text) act("thinking", "thinking…");
   else if (awake() && !state.running) act("idle", "");
 }

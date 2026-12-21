@@ -712,6 +712,12 @@ fn main() {
         .manage(std::sync::Mutex::new(usage::Meter::new()))
         .manage(lock)
         .setup(move |app| {
+            if cfg!(debug_assertions)
+                && std::env::var_os("TWYN_PREVIEW").is_some()
+                && let Some(window) = app.get_webview_window("main")
+            {
+                window.set_title("Twyn Desktop TEST")?;
+            }
             // Only the copy holding the lock runs the engine and routines.
             if app.state::<Lock>().0.is_some() {
                 state.watch(app.handle());

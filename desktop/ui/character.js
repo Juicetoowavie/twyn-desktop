@@ -214,8 +214,6 @@ const GLOW_ALPHA = {
 
 // What each activity looks like: 0 its own solid, 1 globe, 2 page, 3 solid with a ring.
 const FORMS = { idle: 0, thinking: 0, waiting: 0, memory: 0, asleep: 0, waking: 0, web: 1, read: 2, write: 2, command: 3 };
-// How lit it is while its model is asleep: the light at its heart all but out.
-const ASLEEP = 0.06;
 // A form shows at least this long, so a quick step doesn't flicker.
 const HOLD = 1.2;
 // A globe leans like the Earth (23.4°) and turns only around its own axis.
@@ -226,7 +224,7 @@ const AXIS = new THREE.Vector3(0, 1, 0);
  * Start the chat twyn on `canvas`. `words` is the floating text above it (twynWords in
  * glass.js). Returns the same controls as the lightweight glass, plus activity(kind, text).
  */
-export function character(canvas, { shape = "icosahedron", color = "#9fe0ff", words, film = false } = {}) {
+export function character(canvas, { shape = "icosahedron", color = "#9fe0ff", words, wake, film = false } = {}) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, premultipliedAlpha: true });
   renderer.setPixelRatio(film ? 1 : Math.min(devicePixelRatio || 1, 1.6));
   renderer.setClearColor(0x000000, 0);
@@ -306,7 +304,7 @@ export function character(canvas, { shape = "icosahedron", color = "#9fe0ff", wo
   resize();
 
   // ── What it's doing → its form and the words above it ───────────────────────
-  const state = { kind: "idle", formA: 0, formB: 0, t: 1, since: 0, writeUpTo: 0, flash: 0, voice: 0, light: 1, woke: 0 };
+  const state = { kind: "idle", formA: 0, formB: 0, t: 1, since: 0, writeUpTo: 0, flash: 0, voice: 0 };
   // Activities waiting to show. A tool's form always shows, however quick the tool was, and
   // a change away from a tool's form waits until it has shown for HOLD seconds.
   const queue = [];
@@ -339,7 +337,7 @@ export function character(canvas, { shape = "icosahedron", color = "#9fe0ff", wo
     queue.push({ kind, text });
   }
 
-  const spin = new Spin({ base: 0.5 });
+  const spin = new Spin({ base: .34, chat: true });
   const detach = film ? () => {} : grabbable(canvas, spin, () => { state.flash = 1; });
 
   const qSpin = new THREE.Quaternion(), qFace = new THREE.Quaternion(), qGlobe = new THREE.Quaternion();
@@ -352,13 +350,8 @@ export function character(canvas, { shape = "icosahedron", color = "#9fe0ff", wo
     apply(now);
     if (state.t < 1) state.t = Math.min(1, state.t + dt / 0.65);
     const ease = state.t < 0.5 ? 2 * state.t * state.t : 1 - (-2 * state.t + 2) ** 2 / 2;
-    // Asleep it barely drifts; waking, it comes back to life only as fast as its model really
-    // loads (wake() is fed real progress, nothing else).
-    const asleep = state.kind === "asleep", waking = state.kind === "waking";
-    const lit = asleep ? ASLEEP : waking ? ASLEEP + (1 - ASLEEP) * state.woke : 1;
-    state.light += (lit - state.light) * (1 - Math.exp(-2 * dt));
-    const drift = asleep ? -0.38 : waking ? -0.38 * (1 - state.woke) : 0;
-    spin.step(dt, drift + ({ thinking: 1.6, web: 0.6, command: 1 }[state.kind] ?? 0));
+    wake?.step(dt);
+    spin.step(dt, ({ thinking: .76, web: .42, command: .55 }[state.kind] ?? 0), wake?.energy);
     if (state.kind === "write") state.writeUpTo = Math.min(1, state.writeUpTo + dt * 0.35);
     state.flash *= Math.exp(-3 * dt);
     state.voice *= Math.exp(-4 * dt);
@@ -378,7 +371,7 @@ export function character(canvas, { shape = "icosahedron", color = "#9fe0ff", wo
     const thinking = state.kind === "thinking";
     const dim = state.kind === "waiting" ? 0.55 : 1;
     uniforms.time.value = now;
-    uniforms.breath.value = state.light * dim * (0.78 + (thinking ? 0.25 : 0.12) * Math.sin(now * (thinking ? 4.2 : 1.6)));
+    uniforms.breath.value = (wake?.light ?? 1) * dim * (0.78 + (thinking ? 0.25 : 0.12) * Math.sin(now * (thinking ? 4.2 : 1.6)));
     uniforms.strike.value = Math.min(1, state.flash + state.voice * 0.35);
     uniforms.formA.value = state.formA;
     uniforms.formB.value = state.formB;
@@ -418,12 +411,7 @@ export function character(canvas, { shape = "icosahedron", color = "#9fe0ff", wo
       uniforms.strike.value = flash;
       composer.render();
     },
-    activity(kind, text = "") {
-      if (kind !== "waking") state.woke = 0;
-      enqueue(kind, text);
-    },
-    /** Real progress of its model waking, 0 to 1. */
-    wake(progress) { state.woke = Math.max(0, Math.min(1, progress)); },
+    activity(kind, text = "") { enqueue(kind, text); },
     strike() { state.flash = 1; },
     speak() { state.voice = 1; },
     busy() {},
