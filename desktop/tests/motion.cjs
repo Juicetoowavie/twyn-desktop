@@ -14,14 +14,15 @@ for (const hz of [30, 60, 120, 144]) {
     spin.drag(500, 500, 100);
     spin.step(1 / hz);
     const speed = hz * Math.hypot(spin.yaw - yaw, spin.pitch - pitch);
-    assert.ok(speed <= 1.851);
-    if (!frame) assert.ok(speed < .7);
+    assert.ok(speed <= 2.401);
+    if (!frame) assert.ok(speed < 1.1);
+    if (frame === hz - 1) assert.ok(speed > 2);
   }
   spin.release(false, false);
   const yaw = spin.yaw;
   for (let i = 0; i < hz; i++) spin.step(1 / hz);
-  assert.ok(spin.yaw - yaw > .4 && spin.yaw - yaw < 1);
-  assert.ok(Math.hypot(spin.vx, spin.vy) < .32);
+  assert.ok(spin.yaw - yaw > .65 && spin.yaw - yaw < 1.1);
+  assert.ok(Math.hypot(spin.vx, spin.vy) < .44);
 
   const wake = new WakeLight();
   const advance = seconds => {

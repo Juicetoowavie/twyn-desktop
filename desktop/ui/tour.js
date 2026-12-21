@@ -9,34 +9,25 @@ function showTour() {
   const canvas = h("canvas", {"aria-hidden":"true"});
   const stage = h("div", {class:"film-stage"}, canvas);
   const transcript = h("div", {class:"tour-caption", "aria-live":"polite"});
-  const hint = h("div", {class:"tour-hint", role:"status"});
-  dialog.append(stage, transcript, hint);
+  dialog.append(stage, transcript);
   document.body.append(dialog);
   dialog.showModal();
   dialog.focus();
 
   const movie = updateFilm(canvas,tour,version,{shape,color,still,stage});
-  let frame, timer, armedUntil=0, position=0, last, index=-1;
-  function disarm(){
-    clearTimeout(timer);
-    armedUntil=0;
-    hint.textContent="";
-  }
+  let frame, position=0, last, index=-1;
   function tap(){
-    const now=performance.now();
-    if(now<armedUntil){
-      dialog.close();
-      return;
-    }
-    clearTimeout(timer);
-    armedUntil=now+2500;
-    hint.textContent="Tap again to skip";
-    timer=setTimeout(disarm,2500);
+    if(!dialog.open)return;
+    const next=movie.starts.find(start=>start>position);
+    if(next===undefined){dialog.close();return;}
+    position=next;
+    last=undefined;
+    paint();
   }
   dialog.addEventListener("click",tap);
   dialog.addEventListener("keydown",e=>{
     e.stopPropagation();
-    if([" ","Enter","Escape"].includes(e.key)){
+    if([" ","Enter","Escape","ArrowRight"].includes(e.key)){
       e.preventDefault();
       if(!e.repeat)tap();
     }
@@ -61,7 +52,6 @@ function showTour() {
   function schedule(){
     cancelAnimationFrame(frame);
     last=undefined;
-    disarm();
     if(!document.hidden)frame=requestAnimationFrame(tick);
   }
   function resize(){movie.resize();paint();}
@@ -70,7 +60,6 @@ function showTour() {
   dialog.addEventListener("close",()=>{
     window.removeEventListener("resize",resize);
     document.removeEventListener("visibilitychange",schedule);
-    disarm();
     cancelAnimationFrame(frame);
     movie.stop();
     dialog.remove();

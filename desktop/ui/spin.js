@@ -5,7 +5,7 @@ const motion = Object.freeze({
 });
 // Chat is a small, close-up object. Keep the desktop object's tuning independent.
 const chatMotion = Object.freeze({
-  dragAngle: .88, maxSpeed: 1.85, response: 8, friction: 1.8, tap: .72,
+  dragAngle: 1.1, maxSpeed: 2.4, response: 10, friction: 1.72, tap: .95,
 });
 
 // `var` also exports this class when Cinnamon loads it as a GJS module.
@@ -42,7 +42,7 @@ var Spin = class Spin {
       this.vy = -motion.tap * 0.3;
     } else {
       // Include the final movement even if pointerup came before the next frame.
-      const carry = motion === chatMotion ? .28 : .5;
+      const carry = motion === chatMotion ? .37 : .5;
       this.vx += (this.dx * motion.response - this.vx) * carry;
       this.vy += (this.dy * motion.response - this.vy) * carry;
     }
@@ -54,7 +54,7 @@ var Spin = class Spin {
     if (this.held) {
       const follow = 1 - Math.exp(-motion.response * dt);
       // Accelerate into a drag instead of snapping to the pointer's speed.
-      const response = motion === chatMotion ? 1 - Math.exp(-15 * dt) : 1;
+      const response = motion === chatMotion ? 1 - Math.exp(-21 * dt) : 1;
       this.vx += (this.dx * follow / dt - this.vx) * response;
       this.vy += (this.dy * follow / dt - this.vy) * response;
       this.dx -= this.vx * dt;
