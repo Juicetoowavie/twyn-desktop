@@ -415,7 +415,10 @@ fn command(cmd: &str) -> Command {
         "Bypass",
         "-Command",
         &format!(
-            "$ProgressPreference='SilentlyContinue'; & {{\n{cmd}\n}} 2>&1 | Out-String -Width 200"
+            "$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.Encoding]::UTF8;\n\
+             & {{\n{cmd}\n}} 2>&1 | Out-String -Stream -Width 200\n\
+             if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\n\
+             if ($Error.Count) {{ exit 1 }}"
         ),
     ])
     .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
@@ -1251,7 +1254,7 @@ mod tests {
     #[tokio::test]
     async fn shell_reports_exit_code_and_sudo_fails_fast() {
         let out = shell("echo hi; exit 3", 10).await.unwrap();
-        assert!(out.contains("hi") && out.contains("exit code 3"));
+        assert!(out.contains("hi") && out.contains("exit code 3"), "{out:?}");
         for cmd in [
             "sudo -k true",
             "sudo bash",

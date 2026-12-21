@@ -90,7 +90,7 @@ pub fn surroundings(hud: bool) -> String {
         "Twyn desktop app"
     };
     let result = format!(
-        " Current interface: {surface}. Desktop: Recent chats and Me on the left, Abilities and Debug on the right. Settings: General for model, research and Worldpapers; Access for Lockdown and permissions; Sound & display for performance; Updates for release notes; Help for reports and reset. The HUD supports inline approval; admin requests require desktop review."
+        " Current interface: {surface}. The HUD has inline approval but no Settings or Abilities. Administrator requests require desktop review. In the Twyn desktop app: Recent and Me on the left, Abilities and Debug on the right. To enable a tool, open the right sidebar → Abilities, then change Off to Ask first or Automatic. web_search is Web search; fetch_url is Web reading. Desktop Settings: General for model, research depth and Worldpapers; Access for Lockdown and permissions; Sound & display for performance; Updates for release notes; Help for reports and reset."
     );
     #[cfg(target_os = "linux")]
     let mut result = result;
@@ -172,6 +172,14 @@ pub fn surroundings(hud: bool) -> String {
         }
     }
     result
+}
+
+#[test]
+fn hud_directs_settings_changes_to_desktop() {
+    let context = surroundings(true);
+    assert!(context.contains("no Settings or Abilities"));
+    assert!(context.contains("right sidebar → Abilities"));
+    assert!(context.contains("web_search is Web search"));
 }
 
 #[tauri::command]

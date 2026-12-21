@@ -11,3 +11,6 @@
 2026-12-21 08:46 | Twyn (desktop, local) | Saved desktop drafts per chat, retained typed follow-ups and loaded only titles and timestamps in Recent.
 2026-12-21 08:46 | Twyn (desktop, local) | Restricted unattended approvals, rejected missing model IDs, improved terminal output and corrected activity labels.
 2026-12-21 08:46 | Twyn (desktop, local) | Aligned desktop descriptions, report privacy guidance, release notes and Settings instructions.
+2026-12-21 08:50 | Twyn (desktop, local) | Corrected HUD directions for unavailable abilities and verified time, elapsed interval, model and Web search guidance.
+2026-12-21 08:50 | Twyn (desktop, local) | Preserved PowerShell output and exit status, updated CI checkout and improved diagnostics for command tests.
+2026-12-21 08:50 | Twyn (desktop, local) | Hid unknown chat dates, saved inserted skills with drafts and surfaced rejected chat deletions.

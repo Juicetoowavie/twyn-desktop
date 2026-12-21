@@ -71,7 +71,7 @@ async function renderAbilities() {
     await changeSkill("import",await selected.text());
   };
   const custom=skills.map(s=>{
-    const use=()=>{openDrawer("");show("chat");const box=$("#message");box.value=`/skill ${s.name} ${box.value}`;grow();box.focus();};
+    const use=()=>{openDrawer("");show("chat");const box=$("#message");box.value=`/skill ${s.name} ${box.value}`;grow();saveDraft();box.focus();};
     return h("details",{},h("summary",{},s.name,s.enabled?" · on":" · off"),
       h("p",{},s.description),h("pre",{},s.text),
       h("button",{onclick:()=>changeSkill(s.enabled?"off":"on",s.name)},s.enabled?"Turn off":"Turn on"),

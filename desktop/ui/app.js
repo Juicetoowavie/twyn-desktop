@@ -321,6 +321,7 @@ listen("lockdown_changed", async ({ payload }) => {
 
 /** "48m ago", as on the terminal app's home screen. */
 function ago(seconds) {
+  if (!seconds) return "";
   const s = Math.max(0, Date.now() / 1000 - seconds);
   if (s < 60) return "now";
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
@@ -356,6 +357,7 @@ function show(page) {
 let draftTimer, draftWrite = Promise.resolve(), switching = false;
 function saveDraft() {
   clearTimeout(draftTimer);
+  draftTimer = null;
   const id = state.chat?.id, draft = $("#message").value;
   if (!id) return Promise.resolve(true);
   draftWrite = draftWrite.then(() => invoke("save_draft", {id, draft})).then(() => true, e => {
@@ -389,7 +391,8 @@ async function switchChat(id) {
     toast(String(e));
     return false;
   } finally {
-    switching = box.readOnly = false;
+    box.readOnly = false;
+    switching = false;
   }
 }
 
@@ -424,7 +427,8 @@ async function deleteChat(id, title) {
     clearTimeout(draftTimer);
     await draftWrite;
   }
-  await invoke("delete_chat", { id });
+  try { await invoke("delete_chat", { id }); }
+  catch (e) { return toast(String(e)); }
   const active = state.chat?.id === id;
   if (active) {
     state.chat = null;
