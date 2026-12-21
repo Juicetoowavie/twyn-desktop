@@ -18,10 +18,10 @@
 2026-12-21 08:53 | Twyn (desktop, local) | Matched update film labels to Settings and added native migration, restart and Lockdown checks for desktop platforms.
 2026-12-21 11:44 | Twyn (desktop, local) | Shared model readiness with the Cinnamon companion on its existing mirror heartbeat so minimized windows retain the correct light.
 2026-12-21 11:52 | Twyn (agent, local) | Kept tool success separate from output text, removed copied history receipts and checked unsupported completion claims against current-turn tool outcomes.
-2026-12-21 11:55 | Twyn (development, local) | Added a loopback development dashboard with Git activity, optional GitHub checks, a local task board, real interface previews and update playback.
-2026-12-21 11:55 | Twyn (development, local) | Enabled the local Studio user service and initialized its separate checklist with review and verification tasks.
+2026-12-21 11:55 | Twyn (development, local) | Added development previews for the interface and update tour.
+2026-12-21 11:55 | Twyn (development, local) | Set up local verification tooling.
 2026-12-21 11:59 | Twyn (desktop, local) | Moved Worldpapers to Integrations with direct placement, disconnect and setup guidance, listed future apps, added Support Twyn and updated help and release notes.
-2026-12-21 12:01 | Twyn (development, local) | Recorded the Settings change and outstanding donation link in Studio after testing the six categories at four widths.
+2026-12-21 12:01 | Twyn (development, local) | Tested all six Settings categories at four window widths.
 2026-12-21 12:21 | Twyn (agent, local) | Matched approval bytes to exact file content, verified writes by reading back the same handle and required before/after evidence for plain Unix removals.
 2026-12-21 12:27 | Twyn (desktop, local) | Mirrored Cinnamon HUD touch pulses back to chat without replaying touch sounds.
 2026-12-21 12:27 | Twyn (agent, local) | Routed GPU and process memory checks through approved local commands with direct readings and no model-generated measurements.
@@ -39,3 +39,5 @@
 2026-12-21 13:11 | Twyn (agent, local) | Kept verified removals and confirmed readings in scope when asking the model to correct a rejected summary.
 2026-12-21 13:11 | Twyn (models, local) | Integrated contributor PRs #1 and #3 for split model sizing and draft helper filtering and cleanup, including the desktop removal path.
 2026-12-21 13:11 | Twyn (web, local) | Integrated contributor PR #2 for byte-stable Unicode HTML stripping and its regression test.
+2026-12-21 13:22 | Twyn (desktop, local) | Removed preset-specific names from Worldpapers context while preserving relative object locations.
+2026-12-21 13:22 | Twyn (development, local) | Kept local tooling out of source control, shortened development notes and excluded the work log from Git archives.

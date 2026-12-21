@@ -120,12 +120,7 @@ pub fn surroundings(hud: bool) -> String {
                 .unwrap_or_default()
         };
         let pos = read("positions/twyn@worldpapers.json");
-        let world = if key == "001-vitali-truck" {
-            "Vitali Truck"
-        } else {
-            "custom world"
-        };
-        result.push_str(&format!(" Your glass companion is enabled in Worldpapers ({world}). Saved object locations relative to you, not live vision:"));
+        result.push_str(" Your glass companion is enabled in Worldpapers. Saved object locations relative to you, not live vision:");
         if let Some(items) = read("layout.json")["items"].as_object() {
             for (key, item) in items.iter().take(24) {
                 if item["visible"] == false
@@ -138,7 +133,7 @@ pub fn surroundings(hud: bool) -> String {
                 let kind = match item["template"].as_str().unwrap_or("") {
                     "memo" => "sticky note",
                     "instant" => "photo",
-                    "note" => "Algorithm note",
+                    "note" => "note",
                     "crate" => "Metal crate",
                     "led" => "clock",
                     "switch" => "button",
