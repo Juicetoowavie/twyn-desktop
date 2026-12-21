@@ -6,6 +6,24 @@ for (const script of ["spin", "glass"]) {
   vm.runInContext(fs.readFileSync(require.resolve(`../ui/${script}.js`), "utf8"), context);
 }
 const { Spin, WakeLight } = vm.runInContext("({Spin, WakeLight})", context);
+{
+  const spin = new Spin({chat:true});
+  const {mirrorPose, syncSpin} = context;
+  const frames=[];
+  context.performance={now:()=>100};
+  context.document={hidden:false};
+  context.window.__TAURI__={core:{invoke:async (cmd,{frame})=>frames.push([cmd,...frame])}};
+  syncSpin(spin,[1,2,3,4]);
+  spin.grab();
+  syncSpin(spin,[5,6,7,8]);
+  assert.equal(spin.yaw,1);
+  const paint=()=>mirrorPose(spin,{x:0,y:0,z:0,w:1},2,.7,.3,1,2,.45,-1);
+  paint();
+  assert.equal(frames.length,0);
+  context.window.mirrorUntil=200;
+  paint();paint();
+  assert.deepEqual(frames,[["mirror_pose",0,0,0,1,2,.7,.3,1,2,.45,-1,1,2]]);
+}
 for (const hz of [30, 60, 120, 144]) {
   const spin = new Spin({ chat: true, base: .34 });
   spin.grab();

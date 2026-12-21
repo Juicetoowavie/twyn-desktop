@@ -23,8 +23,8 @@ function previewAbility(tool) {
 async function changeAbility(name,mode) {
   try {
     if (mode==="automatic" && ["run_command","write_file"].includes(name) && $("#auto-mark").hidden) {
-      if (await confirmDialog("Auto mode is off","Review Auto mode in Settings before allowing commands or file changes without asking.","Open Settings")) {
-        openDrawer(""); openPage("settings");
+      if (await confirmDialog("Safe mode is on","Review Settings → Access → Permissions before allowing commands or file changes without asking.","Open Settings")) {
+        openDrawer(""); openPage("settings","Access");
       }
       return;
     }

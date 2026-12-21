@@ -751,6 +751,7 @@ fn main() {
             companion::scene,
             companion::set_world,
             companion::world_volume,
+            companion::mirror_pose,
             companion::open_worldpapers,
             abilities,
             preview_ability,

@@ -3,3 +3,4 @@
 2026-12-21 07:50 | Twyn (desktop, local) | Added weighted chat rotation, progressive waking light, motion tests and clearer preview identification.
 2026-12-21 07:58 | Twyn (desktop, local) | Lightened chat spin and changed cinematic navigation to advance by one feature per tap.
 2026-12-21 08:14 | Twyn (desktop, local) | Added bidirectional HUD conversation and activity support, local time and settings context, model-specific permissions and reserved space for activity text.
+2026-12-21 08:25 | Twyn (desktop, local) | Streamed matching conversations and animation state, grouped Settings and fixed composer click handling.

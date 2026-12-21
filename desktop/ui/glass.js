@@ -223,12 +223,32 @@ class WakeLight {
   }
 }
 
+// Publish the rendered pose, never pointer coordinates or a screen image.
+let lastMirror = -Infinity, sendingMirror = false;
+function mirrorPose(spin, q, time, breath, strike, a, b, mix, written) {
+  const now = performance.now();
+  if (!(now < window.mirrorUntil) || document.hidden || sendingMirror || now-lastMirror<30) return;
+  lastMirror=now;
+  sendingMirror=true;
+  const frame=[q.x,q.y,q.z,q.w,time,breath,strike,a,b,mix,written,spin.yaw,spin.pitch];
+  window.__TAURI__.core.invoke("mirror_pose",{frame}).catch(()=>{}).finally(()=>{sendingMirror=false;});
+}
+function syncSpin(spin,[yaw,pitch,vx,vy]) {
+  if (!spin.held) Object.assign(spin,{yaw,pitch,vx,vy,idle:0});
+}
 function animateGlass(canvas, speed, draw, dispose, wake) {
   const spin = new Spin({ base: speed, chat: !!wake });
   let activity = 0, target = 0, phase = 0, light = 0, flash = 0;
   let voice = 0, beat = 0, momentum = 0;
   let last = performance.now(), raf;
-  const paint = () => draw(spin.yaw, spin.pitch, (wake?.light ?? 1) * (0.78 + 0.17 * activity + 0.12 * Math.sin(phase)), light);
+  const paint = () => {
+    const breath=(wake?.light ?? 1) * (0.78 + 0.17 * activity + 0.12 * Math.sin(phase));
+    draw(spin.yaw, spin.pitch, breath, light);
+    if(wake && window.mirrorUntil) {
+      const x=spin.pitch/2,y=spin.yaw/2,s=Math.sin,c=Math.cos;
+      mirrorPose(spin,{x:s(x)*c(y),y:c(x)*s(y),z:s(x)*s(y),w:c(x)*c(y)},performance.now()/1000,breath,light,0,0,1,-1);
+    }
+  };
 
   function frame(now) {
     // Performance mode: half the frames.
@@ -263,6 +283,7 @@ function animateGlass(canvas, speed, draw, dispose, wake) {
     },
     busy(on) { target = on ? 1 : 0; },
     repaint: paint,
+    syncSpin(data) { syncSpin(spin,data); },
     stop() { detach?.(); cancelAnimationFrame(raf); dispose?.(); },
   };
 }
@@ -469,6 +490,7 @@ function glass(canvas, options = {}) {
 
   return {
     activity,
+    syncSpin(data) { current?.syncSpin?.(data); },
     engine(state) {
       wake.update(state);
       if (reducedMotion) current?.repaint?.();

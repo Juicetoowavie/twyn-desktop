@@ -90,7 +90,7 @@ pub fn surroundings(hud: bool) -> String {
         "Twyn desktop app"
     };
     let mut result = format!(
-        " Current interface: {surface}. Desktop: Recent chats on the left, Abilities and Debug on the right, Settings for models and Lockdown. The HUD supports inline approval; admin requests require desktop review."
+        " Current interface: {surface}. Desktop: Recent chats and Me on the left, Abilities and Debug on the right. Settings: General for model, research and Worldpapers; Access for Lockdown and permissions; Sound & display for performance; Updates for release notes; Help for reports and reset. The HUD supports inline approval; admin requests require desktop review."
     );
     if !twyn::lockdown::enabled() {
         #[cfg(target_os = "linux")]
@@ -316,18 +316,55 @@ pub struct Activity<'a> {
     window: &'a tauri::AppHandle,
     hud: bool,
     last: std::sync::Mutex<String>,
+    stream: Option<(u64, i64)>,
 }
 
 #[cfg(target_os = "linux")]
 impl<'a> Activity<'a> {
-    pub fn new(window: &'a tauri::AppHandle, hud: bool) -> Self {
+    pub fn new(
+        window: &'a tauri::AppHandle,
+        hud: bool,
+        turn: u64,
+        chat: Option<i64>,
+        question: Option<&str>,
+    ) -> Self {
+        let stream = chat
+            .filter(|_| {
+                question.is_some_and(|q| !q.is_empty())
+                    && !twyn::lockdown::enabled()
+                    && cinnamon().is_some_and(|settings| {
+                        settings
+                            .strv("enabled-desklets")
+                            .iter()
+                            .any(|s| s.starts_with("twyn@worldpapers:"))
+                    })
+                    && active().is_some()
+            })
+            .map(|id| (turn, id));
         let activity = Self {
             window,
             hud,
             last: Default::default(),
+            stream,
         };
+        activity.send("start", question.unwrap_or_default());
         activity.set("thinking");
         activity
+    }
+    fn send(&self, kind: &str, text: &str) {
+        use tauri::Emitter;
+        let Some((turn, chat)) = self.stream else {
+            return;
+        };
+        if twyn::lockdown::enabled() {
+            return;
+        }
+        let data = json!({"turn":turn,"chat":chat,"kind":kind,"text":text});
+        if self.hud {
+            let _ = self.window.emit("hud_stream", data);
+        } else {
+            notify("Stream", &data.to_string());
+        }
     }
     fn set(&self, kind: &str) {
         use tauri::Emitter;
@@ -344,6 +381,11 @@ impl<'a> Activity<'a> {
     }
     pub fn event(&self, event: &crate::state::RunEvent) {
         use crate::state::RunEvent::*;
+        match event {
+            Reply { text } => self.send("delta", text),
+            Clear => self.send("clear", ""),
+            _ => {}
+        }
         match event {
             Reply { text } if !text.trim().is_empty() => self.set("speaking"),
             Ask { .. } | Routine { .. } => self.set("waiting"),
@@ -362,8 +404,21 @@ impl<'a> Activity<'a> {
 #[cfg(target_os = "linux")]
 impl Drop for Activity<'_> {
     fn drop(&mut self) {
+        self.send("end", "");
         self.set("idle");
     }
+}
+
+// Only numeric renderer state crosses this channel. The desklet requests
+// frames while mapped; the webview stops publishing when that lease expires.
+#[tauri::command]
+pub fn mirror_pose(frame: [f64; 13]) {
+    #[cfg(target_os = "linux")]
+    if frame.iter().all(|v| v.is_finite()) {
+        notify("Pose", &json!(frame).to_string());
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = frame;
 }
 
 #[cfg(target_os = "linux")]
@@ -470,6 +525,18 @@ pub fn connect(t: std::sync::Arc<crate::Twyn>, app: tauri::AppHandle) {
             let Some((id, question)) = params.get::<(String, String)>() else {
                 return;
             };
+            if signal == "Mirror" {
+                if id == "ready" && active().is_some() {
+                    let _ = app.emit("mirror_ready", ());
+                } else if id == "spin"
+                    && question.len() < 256
+                    && let Ok(pose) = serde_json::from_str::<[f64; 4]>(&question)
+                    && pose.iter().all(|v| v.is_finite() && v.abs() < 1e7)
+                {
+                    let _ = app.emit("mirror_spin", pose);
+                }
+                return;
+            }
             let current = current.clone();
             if matches!(signal, "Cancel" | "Decision") {
                 let cancel = signal == "Cancel";

@@ -398,9 +398,17 @@ impl Twyn {
         }
         let (me, window) = (self.clone(), app.clone());
         let task = tokio::spawn(async move {
-            #[cfg(target_os = "linux")]
-            let activity = crate::companion::Activity::new(&window, hud.is_some());
             let thread = hud.as_ref().and_then(|(_, thread)| *thread);
+            #[cfg(target_os = "linux")]
+            let activity = {
+                let dedicated = store::hud_chat_id(&me.db()).ok().flatten();
+                let id = if chat == 0 {
+                    thread.or(dedicated)
+                } else {
+                    Some(chat)
+                };
+                crate::companion::Activity::new(&window, hud.is_some(), turn, id, said.as_deref())
+            };
             let emit = |e: RunEvent| {
                 #[cfg(target_os = "linux")]
                 activity.event(&e);

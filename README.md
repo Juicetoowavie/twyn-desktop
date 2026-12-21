@@ -75,7 +75,7 @@ The first run walks you through choosing and naming your twyn. It then downloads
 
 Type a message and press Enter.
 
-- **Desktop app:** Ctrl+N starts a new chat, Ctrl+B shows or hides the chat list, Ctrl+D opens the debug drawer. Settings → Sound and Settings → Display (performance mode) tune how it looks and sounds.
+- **Desktop app:** Ctrl+N starts a new chat, Ctrl+B shows or hides the chat list, Ctrl+D opens the debug drawer. Settings → Sound & display includes a Test button beside Performance mode. Settings → Access controls permissions and Lockdown.
 - **Terminal app:** **F1** shows the keyboard shortcuts. In a chat, `/home`, `/settings`, `/me`, `/models` and `/new` jump around, and Esc goes back.
 
 `twyn --version` prints the version. Settings → What's new lists the changes in each release.
@@ -99,7 +99,7 @@ Twyn reads files and lists folders without asking, except private places such as
 
 **Administrator access:** Never type a computer password into Twyn. On Linux, review the exact command and approve it once. Twyn starts `/usr/bin/pkexec` directly for `sudo id`, `sudo id -u`, APT index updates and `apt` or `apt-get` installs with `-y` and plain package names. Your desktop's authentication agent handles any password prompt. Check the program and arguments in that dialog before authenticating. Other administrator commands, missing authentication agents and unattended `twyn ask --yes` requests cannot use this path. Approving an installation allows packages to run code as root.
 
-**Worldpapers on Cinnamon:** When you enable the companion, the HUD can display the latest three exchanges from the desktop conversation you just used. Use the App/HUD switch to return to the dedicated HUD chat. Anyone who can see your desktop can see an open HUD. Twyn includes the local time, elapsed time in the chat, permission settings and a short description of saved object positions in the model context. It does not capture the screen or include linked folder targets or note contents in that description.
+**Worldpapers on Cinnamon:** When you enable the companion, the HUD can show the latest three exchanges and stream your current conversation as Twyn replies. Anyone who can see your desktop can see an open HUD. Use the App/HUD switch to return to the dedicated HUD chat. The desktop and HUD share rotation and animation while the app is visible. Twyn includes the local time, elapsed time in the chat, permission settings and a short description of saved object positions in the model context. It does not capture the screen or include linked folder targets or note contents in that description.
 
 ## Where Twyn keeps things
 

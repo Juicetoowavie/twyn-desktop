@@ -283,7 +283,7 @@ function applyPolicy(boot) {
   }
 }
 
-$("#lockdown-status").onclick = () => openPage("settings");
+$("#lockdown-status").onclick = () => openPage("settings","Access");
 
 async function changeLockdown(on) {
   const served = /^(tabbyapi|ollama|lmstudio):/i.test(state.boot.model);
@@ -297,6 +297,7 @@ async function changeLockdown(on) {
 }
 
 listen("lockdown_changed", async ({ payload }) => {
+  if (payload) { clearHudStream(); window.mirrorUntil=0; }
   if (!state.boot || $("#app").hidden) return location.reload();
   state.boot.lockdown = payload;
   if (state.ask) closeAsk();
@@ -491,6 +492,8 @@ function renderChat() {
   }
   if (state.pending) parts.push(userMsg(state.pending, true));
   if (state.live) parts.push(liveMsg());
+  if (hudStream?.chat === state.chat.id && !state.running)
+    parts.push(...previewHud());
   box.replaceChildren(...parts);
   box.scrollTop = box.scrollHeight;
 }
@@ -599,6 +602,33 @@ listen("memory_saved", ({payload}) => {
   showMemoryNote();
 });
 
+let hudStream = null;
+function previewHud() {
+  const nodes = [userMsg(hudStream.question), twynMsg(hudStream.text || "Thinking…")];
+  for (const node of nodes) node.classList.add("hud-preview");
+  return nodes;
+}
+function clearHudStream() {
+  hudStream = null;
+  document.querySelectorAll(".hud-preview").forEach(node=>node.remove());
+}
+listen("hud_stream", ({payload:e})=>{
+  if (e.kind==="start") {
+    clearHudStream();
+    hudStream={chat:e.chat,turn:e.turn,question:e.text,text:""};
+  } else if (hudStream?.turn!==e.turn) return;
+  else if (e.kind==="end") return clearHudStream();
+  else if (e.kind==="clear") hudStream.text="";
+  else hudStream.text+=e.text;
+  if (state.running || state.chat?.id!==e.chat) return;
+  const box=$(".messages"), follow=box.scrollHeight-box.scrollTop-box.clientHeight<60;
+  const reply=box.querySelector(".hud-preview .reply");
+  if (reply) reply.innerHTML=renderReply(hudStream.text || "Thinking…");
+  else box.append(...previewHud());
+  if (follow) box.scrollTop=box.scrollHeight;
+});
+listen("mirror_ready", ()=>{ window.mirrorUntil=performance.now()+3500; });
+listen("mirror_spin", ({payload})=>state.body?.syncSpin?.(payload));
 listen("hud_activity", ({payload:kind}) => {
   if (state.running) return;
   state.body?.busy(kind !== "idle");
@@ -611,6 +641,7 @@ listen("hud_activity", ({payload:kind}) => {
 });
 
 listen("hud_chat_saved", async ({payload:{id,memory}}) => {
+  if (hudStream?.chat===id) clearHudStream();
   await refreshChats();
   if (state.chat?.id !== id) {
     $(".chat-list").scrollTop = 0;
@@ -850,12 +881,12 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.as
 
 // ── Pages: Me, Settings, Models ───────────────────────────────────────────────
 
-async function openPage(page) {
+async function openPage(page, category) {
   if (page === "me") {
     $("#me-text").value = await invoke("me");
     $(".saved-note").textContent = "";
   }
-  if (page === "settings") await renderSettings();
+  if (page === "settings") await renderSettings(category);
   if (page === "models") await renderModels();
   show(page);
 }
@@ -938,7 +969,7 @@ async function measureSavings(out, button, liteSwitch) {
   } finally {
     showLite(chosen);
     button.disabled = liteSwitch.disabled = false;
-    button.textContent = "Measure again";
+    button.textContent = "Test";
   }
 }
 
@@ -979,7 +1010,8 @@ async function setAutoMode(model, mode) {
   return true;
 }
 
-async function renderSettings() {
+let settingsCategory="General";
+async function renderSettings(category=settingsCategory) {
   const s = await invoke("settings");
   const locked = s.lockdown;
   const lock = h("button", { class: `switch${locked ? " on" : ""}`, role: "switch",
@@ -1018,8 +1050,8 @@ async function renderSettings() {
   log.innerHTML = renderChangelog(s.changelog);
   const report = h("span", {}, "Versions, hardware and recent errors. Never your chats or Me page.");
   const lite = toggle(visuals.lite, (on) => visuals.set(on), "Performance mode");
-  const savings = h("span", {}, "Measures this window with effects on and off, about 10 seconds.");
-  const measure = h("button", { onclick: () => measureSavings(savings, measure, lite) }, "Measure");
+  const savings = h("span", {role:"status"}, "Reduce glow and motion to use fewer resources.");
+  const measure = h("button", { title:"Compare resource use with effects on and off (about 10 seconds)", onclick: () => measureSavings(savings, measure, lite) }, "Test");
   const depths={quick:"Use the first search results.",standard:"Read up to two additional pages.",deep:"Follow up on gaps. Up to 20 searches and 30 automatic page reads."};
   const depthText=h("span",{},locked?"Paused in Lockdown":depths[s.research]);
   const depth=h("select",{"aria-label":"Web research depth",disabled:locked},
@@ -1032,30 +1064,32 @@ async function renderSettings() {
     finally{depth.disabled=locked;}
   };
 
-  page.replaceChildren(h("div", { class: "settings" },
-    h("h2", {}, "Settings"),
-    settingRow("Lockdown", locked ? "Offline in both apps. Only installed Twyn models can run. Web search, Worldpapers, updates, file and terminal tools, and routines are paused." : "Keep both apps offline. Use installed Twyn models only.", lock),
+  const groups = {
+    General: [
     settingRow("Your twyn's name", null, name, h("button", { onclick: saveName }, "Save")),
-    settingRow("Worldpapers", locked ? "Paused in Lockdown" : "Place your twyn in the current world. Tap it there for a separate conversation.", h("button",{disabled:locked,onclick:startCompanion},"Set up")),
-    settingRow("Abilities", "Choose which tools your twyn can use.", h("button",{onclick:()=>openDrawer("abilities")},"Manage")),
-    settingRow("Web research",depthText,depth),
     settingRow("Model", s.model_label || "Choose an installed model", h("button", { onclick: () => openPage("models") }, "Change")),
+    settingRow("Web research",depthText,depth),
+    settingRow("Worldpapers", locked ? "Paused in Lockdown" : "Place Twyn on your desktop to follow this chat or start a separate conversation.", h("button",{disabled:locked,onclick:startCompanion},"Set up")),
+    ],
+    Access: [
+    settingRow("Lockdown", locked ? "Offline in both apps. Only installed Twyn models can run. Web search, Worldpapers, updates, file and terminal tools, and routines are paused." : "Keep both apps offline. Use installed Twyn models only.", lock),
     settingRow("Permissions", "Safe asks before commands and writes. Auto runs supported commands and saves files. Unsafe also allows single-file deletion on Unix. Private data, administrator actions, complex commands and Ask rules still require approval.", mode),
-    settingRow("Me", "Your name, interests, and what your twyns know about you", h("button", { onclick: () => openPage("me") }, "Open")),
-    settingRow("This computer", s.hardware),
-    h("h3", {}, "Sound"),
+    settingRow("Abilities", "Choose which tools your twyn can use.", h("button",{onclick:()=>openDrawer("abilities")},"Manage")),
+    ],
+    "Sound & display": [
     settingRow("Background ambience", "A quiet spaceship hum behind everything.", toggle(sound.prefs.ambience, (on) => sound.setAmbience(on), "Background ambience")),
     settingRow("Touch sounds", "When you tap or grab your twyn.", toggle(sound.prefs.touch, (on) => sound.setTouch(on), "Touch sounds")),
     settingRow("Volume", null, volumeSlider()),
-    h("h3", {}, "Display"),
-    settingRow("Performance mode", "Fewer visual effects for slower computers: no glow, still stars, gentler animation.", lite),
-    h("div", { class: "row-set" }, h("div", { class: "what" }, h("b", {}, "What it saves here"), savings), measure),
-    h("h3", {}, "Updates"),
+    settingRow("Performance mode", savings, measure, lite),
+    settingRow("This computer", s.hardware),
+    ],
+    Updates: [
     settingRow("Check automatically", "Looks for a new version once a day. Only asks GitHub which version is newest; nothing installs without you.", auto),
     h("div", { class: "row-set" }, h("div", { class: "what" }, h("b", {}, "Update"), updateText), updateBtn),
     settingRow("What's new", `Version ${s.version}`, state.boot.tour.length ? h("button", { onclick: showTour }, "Replay tour") : null, h("button", { onclick: () => (log.hidden = !log.hidden) }, "Release notes")),
     log,
-    h("h3", {}, "Help"),
+    ],
+    Help: [
     settingRow("Send feedback", "Tell us what broke or what you'd like. Opens a form on GitHub.", h("button", { disabled: locked, onclick: () => invoke("feedback").catch((e) => toast(String(e))) }, "Open")),
     h("div", { class: "row-set" }, h("div", { class: "what" }, h("b", {}, "Problem report"), report), h("button", {
       onclick: async () => {
@@ -1065,7 +1099,21 @@ async function renderSettings() {
     }, "Create")),
     h("h3", { class: "danger" }, "Danger zone"),
     settingRow("Factory reset Twyn", "Erases your chats, Me page, twyns and downloaded models, and starts over as a new user. Nothing else on this computer is touched.", h("button", { class: "danger", onclick: factoryReset }, "Reset")),
-  ));
+    ],
+  };
+  const nav=h("nav", {class:"settings-nav","aria-label":"Settings categories"});
+  const panel=h("section", {class:"settings-panel"});
+  function select(label) {
+    settingsCategory=label;
+    for (const button of nav.children) button.setAttribute("aria-pressed",String(button.textContent===label));
+    panel.setAttribute("aria-label",label);
+    panel.replaceChildren(...groups[label]);
+    page.scrollTop=0;
+  }
+  for (const label of Object.keys(groups))
+    nav.append(h("button",{onclick:()=>select(label)},label));
+  page.replaceChildren(h("div",{class:"settings"},h("h2",{},"Settings"),nav,panel));
+  select(Object.hasOwn(groups,category)?category:"General");
 }
 
 function renderChangelog(md) {
@@ -1135,7 +1183,7 @@ listen("update_available", ({ payload }) => {
   t.replaceChildren(
     h("span", {}, `Twyn ${payload.version} is out`),
     payload.installable
-      ? h("button", { class: "primary", onclick: () => { t.hidden = true; openPage("settings"); } }, "Update")
+      ? h("button", { class: "primary", onclick: () => { t.hidden = true; openPage("settings","Updates"); } }, "Update")
       : h("button", { onclick: () => invoke("open_link", { url: payload.page }) }, "See it"),
     h("button", { onclick: () => (t.hidden = true) }, "Later"),
   );

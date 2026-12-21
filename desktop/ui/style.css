@@ -49,9 +49,10 @@ html, body {
   font: var(--m)/1.55 "Inter Tight", system-ui, -apple-system, "Segoe UI", sans-serif;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
-  user-select: none;
+  -webkit-user-select: none; user-select: none;
 }
-input, textarea, .messages, pre, .me-text { user-select: text; }
+input, textarea, .messages, pre, .me-text, .instruments { -webkit-user-select: text; user-select: text; }
+canvas::selection { background: transparent; }
 
 button {
   font: inherit;
@@ -308,6 +309,19 @@ main { position: relative; min-width: 0; min-height: 0; }
 
 #page-settings, #page-models { overflow-y: auto; }
 .settings { max-width: 720px; width: 100%; padding: 8px 24px 40px; }
+#page-settings .settings { margin-inline:auto; container-type:inline-size; }
+#page-settings h2 { text-align:center; }
+.settings-nav { display:flex; gap:4px; justify-content:center; flex-wrap:wrap; margin-bottom:14px; }
+.settings-nav button { border:1px solid transparent; background:transparent; color:var(--dim); font-size:var(--s); padding:7px 12px; }
+.settings-nav button:hover { color:var(--text); }
+.settings-nav button[aria-pressed=true] { color:var(--ice); background:#9fe0ff10; border-color:#9fe0ff30; }
+.settings-panel .what { overflow-wrap:anywhere; }
+@container (max-width:480px) {
+  .settings-nav button { padding:6px 8px; }
+  .settings-panel .row-set { flex-wrap:wrap; gap:10px; }
+  .settings-panel .row-set .what { flex:1 0 100%; }
+  .settings-panel .row-set input[type=text] { flex:1; min-width:0; }
+}
 .settings h2 { margin: 0 0 18px; font-size: var(--l); }
 .settings h3 { margin: 30px 0 8px; font-size: var(--s); letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); font-weight: 400; }
 .settings h3.danger { color: var(--bad); }
@@ -509,7 +523,8 @@ input.volume::-moz-range-thumb { width: 14px; height: 14px; border: none; border
   position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 20; border-radius: 999px; padding: 10px 12px 10px 18px;
   display: flex; align-items: center; gap: 12px; font-size: var(--m); animation: fade-up 0.3s ease; max-width: calc(100% - 40px);
 }
-.toast button { padding: 6px 14px; }
+.toast { pointer-events:none; }
+.toast button { pointer-events:auto; padding: 6px 14px; }
 
 @media (max-width: 900px), (max-height: 650px) {
   #choose { padding: 12px 16px; gap: 8px; }

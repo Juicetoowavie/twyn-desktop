@@ -379,6 +379,8 @@ export function character(canvas, { shape = "icosahedron", color = "#9fe0ff", wo
     uniforms.writing.value = state.kind === "write" ? 1 : 0;
     uniforms.writeUpTo.value = state.writeUpTo;
     bloom.strength = 0.55 + 0.5 * state.flash;
+    mirrorPose(spin,body.quaternion,now,uniforms.breath.value,uniforms.strike.value,
+      state.formA,state.formB,ease,state.kind==="write"?state.writeUpTo:-1);
     sampleBehind();
     composer.render();
 
@@ -409,6 +411,7 @@ export function character(canvas, { shape = "icosahedron", color = "#9fe0ff", wo
       composer.render();
     },
     activity(kind, text = "") { enqueue(kind, text); },
+    syncSpin(data) { syncSpin(spin,data); },
     strike() { state.flash = 1; },
     speak() { state.voice = 1; },
     busy() {},
