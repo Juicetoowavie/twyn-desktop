@@ -16,7 +16,8 @@ import time
 def check_fresh(db):
     # In Lockdown the desktop goes straight to an editable empty chat.
     assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
-    assert db.execute("SELECT title,draft,hud FROM chat").fetchall() == [("New chat", "", 0)]
+    chats = db.execute("SELECT title,draft,hud FROM chat").fetchall()
+    assert chats == [("New chat", "", 0)], f"Expected one blank chat, found {len(chats)} rows"
     assert db.execute("SELECT count(*) FROM turn").fetchone() == (0,)
     assert db.execute("SELECT count(*) FROM tool_activity").fetchone() == (0,)
 
@@ -111,25 +112,46 @@ def run(args, home):
         assert cli("lockdown", mode) == cli("lockdown", "status") == f"Lockdown: {mode}"
     synthetic_reply(cli, env)
 
-    def launch():
+    def launch(first_db=None):
         with subprocess.Popen([args.desktop.resolve()], env=env, cwd=home,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as app:
             try:
                 app.wait(timeout=10)
                 raise RuntimeError(f"Desktop exited early: {app.returncode}")
             except subprocess.TimeoutExpired:
-                app.terminate()
-                try:
-                    app.wait(timeout=8)
-                except subprocess.TimeoutExpired:
-                    app.kill()
-                    raise
+                pass
+            try:
+                # Cold WebView2 startup can outlast the initial survival check.
+                # Wait for the UI's first write, then check the exact state after exit.
+                deadline = time.monotonic() + 35
+                while first_db and time.monotonic() < deadline:
+                    if first_db.exists():
+                        try:
+                            with closing(sqlite3.connect(first_db.as_uri() + "?mode=ro",
+                                                         uri=True, timeout=.5)) as db:
+                                if db.execute("SELECT 1 FROM chat LIMIT 1").fetchone():
+                                    break
+                        except sqlite3.OperationalError:
+                            pass  # Schema creation can still be in progress.
+                    try:
+                        app.wait(timeout=.5)
+                        raise RuntimeError(f"Desktop exited during startup: {app.returncode}")
+                    except subprocess.TimeoutExpired:
+                        pass
+            finally:
+                if app.poll() is None:
+                    app.terminate()
+                    try:
+                        app.wait(timeout=8)
+                    except subprocess.TimeoutExpired:
+                        app.kill()
+                        raise
     if not args.terminal_only:
         fresh = Path(home, "fresh")
         fresh.mkdir()
         env["TWYN_HOME"] = str(fresh)
         assert cli("lockdown", "on") == "Lockdown: on"
-        launch()
+        launch(fresh / "chats.sqlite3")
         with closing(sqlite3.connect((fresh / "chats.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
             check_fresh(db)
         # Older profiles predate the HUD column. Keep the test offline during migration.

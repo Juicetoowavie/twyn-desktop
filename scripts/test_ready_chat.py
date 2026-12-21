@@ -79,6 +79,7 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as home:
             env = dict(PATH="/usr/bin:/bin", HOME=home, TWYN_HOME=home, TWYN_TEST_DISPLAY=home,
                        XDG_RUNTIME_DIR=home, XDG_DATA_DIRS="/usr/share", GDK_BACKEND="x11",
+                       LANG="C.UTF-8", GIO_USE_VFS="local", WEBKIT_DISABLE_COMPOSITING_MODE="1",
                        GDK_SCALE="1", GDK_DPI_SCALE="1",
                        LIBGL_ALWAYS_SOFTWARE="1", WEBKIT_DISABLE_DMABUF_RENDERER="1",
                        NO_AT_BRIDGE="1", GTK_USE_PORTAL="0", GSETTINGS_BACKEND="memory")

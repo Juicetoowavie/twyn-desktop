@@ -6,6 +6,7 @@ use tauri::Emitter;
 
 #[tauri::command]
 fn boot(window: tauri::WebviewWindow) -> Value {
+    eprintln!("Fixture boot");
     window.emit("ready", "fixture").unwrap();
     look_now()
 }
@@ -22,9 +23,11 @@ fn chats() -> Value {
 
 #[tauri::command]
 fn open_chat(window: tauri::WebviewWindow) -> Value {
+    eprintln!("Opening fixture chat");
     window
         .eval(
             r#"
+        let attempts = 0;
         function locateComposer() {
             const field = document.querySelector('#message');
             const box = field.getBoundingClientRect();
@@ -32,6 +35,13 @@ fn open_chat(window: tauri::WebviewWindow) -> Value {
             const x = Math.round(box.left + box.width / 2);
             const edge = Math.round(form.bottom - 5);
             const center = Math.round(box.top + box.height / 2);
+            if (++attempts === 30) {
+                window.__TAURI__.core.invoke('ui_log', {message: JSON.stringify({
+                    status: document.querySelector('.status')?.className, x, edge, center,
+                    edgeTarget: document.elementFromPoint(x, edge)?.id,
+                    centerTarget: document.elementFromPoint(x, center)?.id
+                })});
+            }
             if (!document.querySelector('.status.ready') || !box.width ||
                 document.elementFromPoint(x, edge) !== field.form ||
                 document.elementFromPoint(x, center) !== field) {
@@ -124,6 +134,14 @@ fn ui_log(message: String) {
 
 fn main() {
     tauri::Builder::default()
+        .on_page_load(|webview, payload| {
+            eprintln!("Fixture page {:?}", payload.event());
+            webview.eval(r#"
+                setTimeout(() => window.__TAURI__.core.invoke('ui_log', {message:
+                    `Document ${document.readyState}, visibility ${document.visibilityState}, scripts ${document.scripts.length}, app ${typeof enterApp}`
+                }), 2000);
+            "#).unwrap();
+        })
         .invoke_handler(tauri::generate_handler![
             boot,
             look_now,
