@@ -21,8 +21,35 @@ fn chats() -> Value {
 }
 
 #[tauri::command]
-fn open_chat() -> Value {
+fn open_chat(window: tauri::WebviewWindow) -> Value {
+    window
+        .eval(
+            r#"
+        function locateComposer() {
+            const field = document.querySelector('#message');
+            const box = field.getBoundingClientRect();
+            const form = field.form.getBoundingClientRect();
+            const x = Math.round(box.left + box.width / 2);
+            const edge = Math.round(form.bottom - 5);
+            const center = Math.round(box.top + box.height / 2);
+            if (!document.querySelector('.status.ready') || !box.width ||
+                document.elementFromPoint(x, edge) !== field.form ||
+                document.elementFromPoint(x, center) !== field) {
+                requestAnimationFrame(locateComposer);
+                return;
+            }
+            window.__TAURI__.core.invoke('located', {x, edge, center});
+        }
+        requestAnimationFrame(locateComposer);
+    "#,
+        )
+        .unwrap();
     json!({"id":1,"draft":"","turns":[["Hello","Ready for input."]]})
+}
+
+#[tauri::command]
+fn located(x: i32, edge: i32, center: i32) {
+    println!("Ready {x} {edge} {center}");
 }
 
 #[tauri::command]
@@ -102,6 +129,7 @@ fn main() {
             look_now,
             chats,
             open_chat,
+            located,
             new_chat,
             greet,
             send,

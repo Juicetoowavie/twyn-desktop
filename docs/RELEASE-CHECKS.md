@@ -36,7 +36,9 @@ On Linux x86-64, `python3 scripts/test_ready_chat.py` also runs the desktop UI
 in a private Xvfb session with a simulated ready model. It verifies keyboard
 focus after switching windows, sending with Enter, multiline drafts during
 streaming and recovery from an empty greeting. It requires Openbox, xdotool,
-xmessage and the locked desktop build dependencies. No model server is used.
+xmessage, dbus-run-session and the locked desktop build dependencies. It waits
+for the Ready indicator and checks both click targets before typing. No model
+server is used.
 
 Only a manual release run on a version tag uploads checked files and `evidence.json` with platform,
 SHA, version and SHA-256 digests. Keep the run URL, attempt number and all four

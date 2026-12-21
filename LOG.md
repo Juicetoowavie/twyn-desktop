@@ -66,3 +66,4 @@
 2026-12-21 14:36 | Twyn (packages, local) | Verified one empty Lockdown chat, allowed for WebView2 teardown and handled the project MIT prompt when checking its own DMG.
 2026-12-21 14:43 | Twyn (desktop, local) | Prevented clicks on composer padding from blurring the message field; reproduced and verified in WebKitGTK and Chromium.
 2026-12-21 14:43 | Twyn (tests, local) | Enabled the TEST overlay in the native keyboard fixture and exercised padding clicks, selection, streaming, restart and migration with disposable profiles.
+2026-12-21 14:48 | Twyn (tests, local) | Replaced fixed startup timing and click coordinates with Ready and hit-target checks in a private D-Bus session for Linux CI.

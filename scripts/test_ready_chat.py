@@ -21,26 +21,32 @@ def exercise():
     try:
         start("openbox", "--sm-disable")
         app = start("target/debug/examples/ready_chat", stdout=subprocess.PIPE)
-        def expect(message):
-            if not select.select([app.stdout], [], [], 8)[0]:
-                raise TimeoutError(f"Missing UI event: {message}")
+        def receive(message, timeout=12):
+            if not select.select([app.stdout], [], [], timeout)[0]:
+                raise TimeoutError(f"Missing UI event: {message}; app status: {app.poll()}")
             event = app.stdout.readline().strip()
-            assert event == message, (event, message)
             print(event, flush=True)
+            return event
+
+        def expect(message):
+            event = receive(message)
+            assert event == message, (event, message)
+
         w = x("search", "--sync", "--onlyvisible", "--pid", str(app.pid)).splitlines()[0]
-        time.sleep(2)
-        def type_in_chat(text, y="727"):
-            x("mousemove", "--window", w, "560", y, "click", "1", "type", "--delay", "70", text)
-            time.sleep(.5)
+        ready, left, edge, center = receive("Ready composer", 30).split()
+        assert ready == "Ready"
+
+        def type_in_chat(text, y):
+            x("mousemove", "--window", w, left, y, "click", "1", "type", "--delay", "70", text)
 
         # The bottom padding is inside the visible composer but outside the textarea.
-        type_in_chat("first", "752")
+        type_in_chat("first", edge)
         expect("First draft")
         start("xmessage", "-title", "OtherFixture", "-geometry", "150x80+5+5", "Other")
         other = x("search", "--sync", "--onlyvisible", "--name", "OtherFixture")
         x("windowactivate", "--sync", other)
         assert x("getactivewindow") == other
-        type_in_chat(" second")
+        type_in_chat(" second", center)
         assert x("getactivewindow") == w
         expect("Refocused")
         x("key", "Return")
@@ -73,9 +79,9 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as home:
             env = dict(PATH="/usr/bin:/bin", HOME=home, TWYN_HOME=home, TWYN_TEST_DISPLAY=home,
                        XDG_RUNTIME_DIR=home, XDG_DATA_DIRS="/usr/share", GDK_BACKEND="x11",
-                       DBUS_SESSION_BUS_ADDRESS="unix:path=" + home + "/no-bus",
+                       GDK_SCALE="1", GDK_DPI_SCALE="1",
                        LIBGL_ALWAYS_SOFTWARE="1", WEBKIT_DISABLE_DMABUF_RENDERER="1",
                        NO_AT_BRIDGE="1", GTK_USE_PORTAL="0", GSETTINGS_BACKEND="memory")
             subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 1400x900x24",
-                            sys.executable, str(Path(__file__).resolve()), "--private-display"],
+                            "dbus-run-session", "--", sys.executable, str(Path(__file__).resolve()), "--private-display"],
                            env=env, check=True)
