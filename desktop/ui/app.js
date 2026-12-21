@@ -562,7 +562,8 @@ function showLook(look) {
   old.replaceWith(canvas);
   state.body = null;
   try {
-    state.body = glass(canvas, { shape: look.shape, color: look.color, speed: .34, zoom: 0.75 });
+    state.body = glass(canvas, { shape: look.shape, color: look.color, speed: .34, zoom: 0.75,
+      software: state.boot?.software_rendering });
     state.body.engine(state.engine);
   } catch (e) {
     invoke("ui_log", {message:`Chat graphics unavailable: ${e}`}).catch(() => {});

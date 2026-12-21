@@ -461,7 +461,7 @@ function glass(canvas, options = {}) {
   options = { ...options, wake };
   const words = twynWords(canvas.parentElement);
   let current = null, usingWorld = false, stopped = false, doing = null;
-  const wanted = () => !!characterFactory && !visuals.lite;
+  const wanted = () => !options.software && !!characterFactory && !visuals.lite;
 
   function start() {
     if (stopped) return;
@@ -474,7 +474,8 @@ function glass(canvas, options = {}) {
     }
     usingWorld = wanted();
     try {
-      current = usingWorld ? characterFactory(canvas, { ...options, words }) : lightweightGlass(canvas, options);
+      current = options.software ? flatGlass(canvas, options)
+        : usingWorld ? characterFactory(canvas, { ...options, words }) : lightweightGlass(canvas, options);
     } catch (err) {
       window.__TAURI__?.core.invoke("ui_log", { message: `character: ${err}` }).catch(() => {});
       const fresh = canvas.cloneNode(false);

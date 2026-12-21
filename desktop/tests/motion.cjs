@@ -25,6 +25,10 @@ const { Spin, WakeLight } = vm.runInContext("({Spin, WakeLight})", context);
   assert.equal(attempts, 1);
   assert.equal(drawn, fresh);
   body.stop();
+  const software = fallback.glass(broken, {software:true});
+  assert.equal(attempts, 1);
+  assert.equal(drawn, broken);
+  software.stop();
 }
 {
   const spin = new Spin({chat:true});

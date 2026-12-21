@@ -71,3 +71,4 @@
 2026-12-21 15:12 | Twyn (desktop, local) | Kept chat available on graphics errors and switched to a fresh 2D canvas when WebGL fails or reports a major performance caveat.
 2026-12-21 15:12 | Twyn (tests, local) | Tested a throwing WebGL context and kept keyboard and package checks independently observable before any artifact upload.
 2026-12-21 15:13 | Twyn (tests, local) | Matched the asynchronous desktop boot command in the keyboard fixture and traced Ready delivery and history loading.
+2026-12-21 15:31 | Twyn (desktop, local) | Used animated 2D chat rendering in explicitly software-only Linux sessions and verified typing, streaming and draft recovery on that path.

@@ -14,7 +14,8 @@ async fn boot(window: tauri::WebviewWindow) -> Value {
 
 #[tauri::command]
 fn look_now() -> Value {
-    json!({"model":"fixture","shape":"cube","color":"#ffffff","name":"Fixture"})
+    json!({"model":"fixture","shape":"cube","color":"#ffffff","name":"Fixture",
+           "software_rendering":composer::software_rendering()})
 }
 
 #[tauri::command]

@@ -47,6 +47,7 @@ struct Boot {
     permission_mode: &'static str,
     /// A computer without a graphics card for AI and little memory: lighter visuals suit it.
     modest: bool,
+    software_rendering: bool,
 }
 
 #[derive(Serialize)]
@@ -129,6 +130,7 @@ async fn boot(app: AppHandle, t: State<'_, Arc<Twyn>>, lock: State<'_, Lock>) ->
         auto_mode: !locked && twyn::tools::auto(),
         permission_mode: twyn::tools::permission_mode(),
         modest: !twyn::engine::uses_gpu(&t.hw) && t.hw.ram_gb <= 8.0,
+        software_rendering: composer::software_rendering(),
     })
 }
 
