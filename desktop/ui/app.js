@@ -242,7 +242,6 @@ async function choose(model) {
   intro.stops = [];
   state.engine = { status: "loading", stage: "Starting", percent: null, error: "" };
   stage("naming");
-  intro.stops.push(glass($("#naming .chosen-shape"), { shape: c.shape || "icosahedron", color: c.color || "#9fe0ff", speed: 0.45, zoom: 0.9 }).stop);
   $("#naming-title").textContent = c.title ? `${c.title} · ${c.label}` : c.label;
   $("#name-input").value = "";
   intro.named = false;
@@ -250,6 +249,8 @@ async function choose(model) {
   setTimeout(() => $("#name-input").focus(), 400);
   try { await invoke("use_model", { id: c.id }); }
   catch (e) { state.engine = { status: "error", error: String(e) }; showEngine(); }
+  const { shape, color } = await invoke("look_now");
+  intro.stops.push(glass($("#naming .chosen-shape"), { shape, color, speed: 0.45, zoom: 0.9 }).stop);
 }
 
 // 5. Name it while it downloads; wake it once both are done.

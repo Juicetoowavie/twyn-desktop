@@ -104,6 +104,10 @@ async function setup() {
   ui.state.engine={status:"ready"};
   ui.showEngine();
   assert.deepEqual((await settle()).map(c=>c[0]),["finish_intro","enterApp"]);
+
+  // A twyn picked from the full list comes without a shape, so its own is looked up.
+  await ui.choose({id:"c",label:"C"});
+  assert.equal((await settle()).find(c=>c[0]==="glass")[1].shape,"cube");
 }
 setup().catch(e=>{console.error(e);process.exitCode=1;});
 vm.runInNewContext(fs.readFileSync(require.resolve("../ui/activity.js"), "utf8"), context);
