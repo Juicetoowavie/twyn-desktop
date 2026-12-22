@@ -1029,6 +1029,38 @@ fn named_file(asked: &str, t: &str) -> Option<std::path::PathBuf> {
     places.into_iter().find(|p| p.is_file())
 }
 
+/// The lookup a question needs, for a model that answers without making it. A follow-up like
+/// "when did she die?" needs the model to say who is meant.
+fn own_lookup(asked: &str, t: &str, url: Option<&str>) -> Option<Value> {
+    if let Some(url) = url {
+        return Some(json!({"function":{"name":"fetch_url","arguments":{"url":url}}}));
+    }
+    // "Fact check this: ..." already says what "this" is.
+    let subject = t.split_once(": ").map_or(t, |(_, rest)| rest);
+    let follow_up = subject.split(|c: char| !c.is_alphanumeric()).any(|w| {
+        matches!(
+            w,
+            "it" | "its"
+                | "this"
+                | "that"
+                | "these"
+                | "those"
+                | "he"
+                | "him"
+                | "his"
+                | "she"
+                | "her"
+                | "they"
+                | "them"
+                | "their"
+                | "there"
+                | "then"
+                | "one"
+        )
+    });
+    (!follow_up).then(|| json!({"function":{"name":"web_search","arguments":{"query":asked}}}))
+}
+
 fn compound_request(t: &str) -> bool {
     let t = t.trim_end_matches(['?', '.', '!']);
     t.contains([',', ';', '&', '+', '?'])
@@ -1441,6 +1473,8 @@ fn wants_lookup(asked: &str) -> bool {
         "when was ",
         "where is ",
         "tell me about ",
+        "how much does ",
+        "how much do ",
     ];
     let local = t.contains("this computer")
         || t.contains("graphics card")
@@ -1550,6 +1584,21 @@ fn small_models_get_only_the_tools_a_request_needs() {
 }
 
 #[test]
+fn a_skipped_lookup_is_made_anyway() {
+    let look = |q: &str, url| own_lookup(q, &intent_text(q), url);
+    let call = look("Who is the mayor of Dayton?", None).unwrap();
+    assert_eq!(call["function"]["name"], "web_search");
+    assert_eq!(
+        call["function"]["arguments"]["query"],
+        "Who is the mayor of Dayton?"
+    );
+    assert!(look("Fact check this: the Eiffel Tower is in Berlin", None).is_some());
+    assert!(look("When did she die?", None).is_none());
+    let page = look("What does this say?", Some("https://twyn.chat")).unwrap();
+    assert_eq!(page["function"]["arguments"]["url"], "https://twyn.chat");
+}
+
+#[test]
 fn a_named_file_is_opened_first() {
     let path = std::env::temp_dir().join(format!("twyn-named-{}.txt", std::process::id()));
     std::fs::write(&path, "Dentist on Thursday").unwrap();
@@ -1580,6 +1629,7 @@ fn factual_questions_can_contain_numbers() {
         "What does the Coase theorem say?",
         "What is Apollo 11?",
         "Please look up GPU prices",
+        "How much does the Steam Deck cost now?",
         "Could you please fact-check this: 2020 was a leap year",
     ] {
         assert!(wants_lookup(asked), "{asked}");
@@ -1589,6 +1639,7 @@ fn factual_questions_can_contain_numbers() {
         "Who are you?",
         "What is 2+2?",
         "What's my GPU?",
+        "How much does my disk hold?",
         "Which file recorded my notes?",
         "What does budget.csv say?",
         "Who should bring dessert?",
@@ -2828,17 +2879,23 @@ pub async fn agent(
         }
         // Enforce the offered tool set even if a provider ignores it. No
         // unsourced draft may reach any of the tool-free answer paths below.
-        let outside_intent = calls.iter().any(|c| !allowed(&c["function"]["name"]));
-        if must_look && !has_sources && (calls.is_empty() || outside_intent) {
+        let outside = |calls: &[Value]| calls.iter().any(|c| !allowed(&c["function"]["name"]));
+        if must_look && !has_sources && (calls.is_empty() || outside(&calls)) {
             if nudged {
                 return no_source(tx, "I couldn’t complete the lookup.");
             }
             nudged = true;
-            messages.push(json!({"role":"user","content":format!(
-                "Please call {lookup} first. Use only its results to answer my request.")}));
-            continue;
+            let Some(call) = own_lookup(&asked, &lower, url) else {
+                messages.push(json!({"role":"user","content":format!(
+                    "Please call {lookup} first. Use only its results to answer my request.")}));
+                continue;
+            };
+            tx.send(Update::Log(format!(
+                "· model didn't look; running {lookup}"
+            )))?;
+            calls = vec![call];
         }
-        if outside_intent {
+        if outside(&calls) {
             messages.push(json!({"role":"user","content":"I only asked for information. Explain it directly without taking any action."}));
             return explain_result(&http, &at, &mut messages, &evidence, tx).await;
         }
