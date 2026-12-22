@@ -1,4 +1,5 @@
 mod cli;
+mod input;
 mod install;
 mod onboard;
 mod panel;
@@ -19,8 +20,8 @@ use tokio::{
     task::JoinHandle,
 };
 use twyn::{
-    changelog, checks, download, engine, hardware, intro, local, log_error, models, now, persona,
-    report, routines, sensors, servers, store, tools, update,
+    changelog, checks, download, engine, hardware, intro, local, lockdown, log_error, models, now,
+    persona, report, sensors, servers, store, tools, update,
 };
 
 use store::Chat;
@@ -136,8 +137,7 @@ impl Browse {
 pub struct Ask {
     label: String,
     sudo: bool,
-    reply: oneshot::Sender<Option<String>>,
-    password: String,
+    reply: oneshot::Sender<bool>,
     /// Lines the wrapped label takes, lines visible at once, and how far it is scrolled.
     /// Filled in while drawing, so the keyboard handler knows when the whole command was seen.
     lines: std::cell::Cell<u16>,
@@ -246,6 +246,7 @@ impl Updates {
     }
 }
 pub struct App {
+    locked: bool,
     onboard: Option<onboard::Onboard>,
     settings: settings::State,
     me: Option<tui_textarea::TextArea<'static>>,
@@ -264,7 +265,8 @@ pub struct App {
     run: Option<Run>,
     status: String,
     scroll: u16,
-    sudo_password: Option<String>,
+    /// How much of the open draft is after the cursor, in bytes.
+    after: usize,
     hw: hardware::Hardware,
     engine: Option<engine::Server>,
     setup: Option<Setup>,
@@ -288,9 +290,8 @@ fn load(db: Connection) -> Result<App> {
     let chats = store::chats(&db)?;
     let get = |k: &str| store::get(&db, k);
     let hw = hardware::Hardware::detect();
-    let onboard = get("intro_seen")
-        .is_none()
-        .then(|| onboard::Onboard::new(&hw));
+    let locked = lockdown::enabled();
+    let onboard = (!locked && get("intro_seen").is_none()).then(|| onboard::Onboard::new(&hw));
     let screen = if onboard.is_some() {
         Screen::Onboard
     } else {
@@ -301,6 +302,7 @@ fn load(db: Connection) -> Result<App> {
     };
     ui::set_theme(&get("theme").unwrap_or_default());
     let model = get("model").unwrap_or_default();
+    tools::load_auto(&db, &model);
     let benches = db
         .prepare("SELECT k, v FROM kv WHERE k LIKE 'bench:%'")?
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
@@ -313,6 +315,7 @@ fn load(db: Connection) -> Result<App> {
         })
         .collect();
     Ok(App {
+        locked,
         onboard,
         settings: Default::default(),
         me: None,
@@ -326,7 +329,7 @@ fn load(db: Connection) -> Result<App> {
         run: None,
         status: String::new(),
         scroll: 0,
-        sudo_password: None,
+        after: 0,
         hw,
         engine: None,
         setup: None,
@@ -343,9 +346,62 @@ fn load(db: Connection) -> Result<App> {
     })
 }
 
+/// An app on an empty data folder, past first run.
+#[cfg(test)]
+fn test_app() -> App {
+    static HOME: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    let home = HOME.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("twyn-app-{}", std::process::id()));
+        // SAFETY: set once, before any test here opens the data folder.
+        unsafe { std::env::set_var("TWYN_HOME", &dir) };
+        store::open().unwrap();
+        dir
+    });
+    // Tests run side by side, so each gets a database of its own.
+    let db = home.join(format!("{:?}.sqlite3", std::thread::current().id()));
+    std::fs::copy(home.join("chats.sqlite3"), &db).unwrap();
+    let mut app = load(Connection::open(db).unwrap()).unwrap();
+    app.onboard = None;
+    app
+}
+
 impl App {
     fn set(&self, k: &str, v: &str) -> Result<()> {
         store::set(&self.db, k, v)
+    }
+    /// Pasted text goes to whatever is being typed in.
+    fn paste(&mut self, http: &reqwest::Client, text: &str) -> Result<()> {
+        if self.routines.open || self.routines.pending.is_some() || self.debug.help {
+            return Ok(());
+        }
+        if matches!(self.screen, Screen::Home { .. }) {
+            self.new_chat()?;
+        }
+        match self.screen {
+            Screen::Chat(i) if self.run.is_none() || self.greeting() => {
+                if !input::insert(&mut self.chats[i].draft, &mut self.after, text) {
+                    self.status = "That was too long to paste, so its end was left out".into();
+                }
+                self.persist_draft()?;
+            }
+            Screen::Me => {
+                if let Some(t) = &mut self.me {
+                    t.insert_str(text);
+                }
+            }
+            Screen::Onboard => {
+                for c in text.chars() {
+                    onboard_key(self, http, K::Char(c))?;
+                }
+            }
+            Screen::Settings if self.settings.renaming.is_some() => {
+                for c in text.chars() {
+                    settings::key(&mut self.settings, &self.model, K::Char(c));
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
     fn current(&self) -> Option<usize> {
         match self.screen {
@@ -374,6 +430,7 @@ impl App {
     fn open(&mut self, i: usize) {
         self.screen = Screen::Chat(i);
         self.scroll = 0;
+        self.after = 0;
     }
     /// Back to home. A chat with nothing in it is removed rather than left as clutter.
     fn open_settings(&mut self) {
@@ -408,6 +465,7 @@ impl App {
         };
         persona::set_name(&self.model, &ob.name)?;
         self.set("model", &self.model)?;
+        twyn::tour::dismiss(&self.db)?;
         self.set("intro_seen", "1")?;
         self.screen = Screen::Home {
             selected: 0,
@@ -419,7 +477,29 @@ impl App {
     /// Chat commands: /home, /settings, /me, /models, /new.
     fn command(&mut self, i: usize) -> Result<()> {
         let cmd = self.chats[i].draft.trim().to_lowercase();
-        let known = ["/home", "/settings", "/me", "/models", "/new"];
+        let known = ["/home", "/settings", "/me", "/models", "/new", "/lockdown"];
+        if cmd.split_whitespace().next() == Some("/lockdown") {
+            let on = match cmd["/lockdown".len()..].trim() {
+                "" => !self.locked,
+                "on" => true,
+                "off" => false,
+                "status" => self.locked,
+                _ => {
+                    self.status = "Usage: /lockdown [on|off|status]".into();
+                    return Ok(());
+                }
+            };
+            self.chats[i].draft.clear();
+            self.persist_draft()?;
+            if on == self.locked {
+                self.status = format!("Lockdown is {}", if on { "on" } else { "off" });
+            } else {
+                self.go_home()?;
+                self.open_settings();
+                self.settings.lock_confirm = Some(on);
+            }
+            return Ok(());
+        }
         if !known.contains(&cmd.as_str()) {
             self.status = format!("Commands: {}", known.join(" "));
             return Ok(());
@@ -468,7 +548,7 @@ impl App {
 
     pub fn model_rows(&self) -> Vec<ModelRow> {
         let budget = self.hw.model_budget_gb();
-        let best = models::recommend(&self.hw).id;
+        let best = models::recommended_id(&self.hw, &self.db);
         let mut rows: Vec<ModelRow> = models::catalog()
             .into_iter()
             .map(|m| ModelRow {
@@ -477,7 +557,7 @@ impl App {
                 bytes: m.bytes,
                 score: m.tool_score,
                 installed: self.models.iter().any(|i| i.name == m.id),
-                fits: models::needed_gb(m.bytes) <= budget,
+                fits: models::needed_gb(m.total_bytes()) <= budget,
                 recommended: m.id == best,
                 catalog: Some(m),
             })
@@ -487,10 +567,10 @@ impl App {
         for f in servers::found() {
             rows.push(ModelRow {
                 id: f.id.clone(),
-                label: format!("{} · {}", f.api_model, f.app),
+                label: format!("{} · {} · {}", f.api_model, f.app, f.url),
                 bytes: f.bytes,
                 score: None,
-                catalog: None,
+                catalog: Some(servers::as_choice(&f)),
                 installed: true,
                 fits: true,
                 recommended: false,
@@ -511,10 +591,21 @@ impl App {
                 });
             }
         }
+        if self.locked {
+            rows.retain(|r| r.installed && lockdown::model_allowed(&r.id));
+        }
         rows
     }
     fn use_model(&mut self, http: &reqwest::Client, id: &str) -> Result<()> {
+        if !lockdown::model_allowed(id) {
+            self.note = "Lockdown requires a local model".into();
+            return Ok(());
+        }
         if self.model != id {
+            if !self.locked && tools::auto() {
+                tools::save_auto(&self.db, &self.model, false)?;
+                self.settings.auto_check = Some(false);
+            }
             self.model = id.to_string();
             self.set("model", id)?;
         }
@@ -571,6 +662,9 @@ impl App {
                             && matches!(self.screen, Screen::Models{selected,..} if self.model_rows().get(selected).is_some_and(|row|row.id==d.id))
                         {
                             self.use_model(http, &d.id)?;
+                            if self.settings.auto_check.is_some() {
+                                self.screen = Screen::Settings;
+                            }
                         } else {
                             self.note = format!(
                                 "{} installed · select it and press Enter to switch",
@@ -626,7 +720,11 @@ impl App {
     /// Rescan models on disk and make sure the chosen model is running.
     fn refresh(&mut self, http: &reqwest::Client) {
         self.models = models::rank(&self.hw, &models::installed());
-        if !self.models.iter().any(|m| m.name == self.model) && servers::get(&self.model).is_none()
+        if self.locked {
+            self.models.retain(|m| servers::app_of(&m.name).is_none());
+        }
+        if !self.models.iter().any(|m| m.name == self.model)
+            && servers::app_of(&self.model).is_none()
         {
             self.model = self
                 .models
@@ -646,6 +744,11 @@ impl App {
     }
     /// Start (or restart) the engine with the chosen model, downloading whatever is missing.
     fn ensure_engine(&mut self, http: &reqwest::Client) {
+        if !lockdown::model_allowed(&self.model) {
+            self.status = "Lockdown needs a local model. See Models.".into();
+            self.run = None;
+            return;
+        }
         if self.setup.is_some() || self.ready() {
             return;
         }
@@ -699,9 +802,13 @@ impl App {
             Ok(Ok(prepared)) => {
                 store::prepared(&self.db, &prepared)?;
                 self.model = prepared.server.model.clone();
+                tools::load_auto(&self.db, &self.model);
                 self.engine = Some(prepared.server);
                 self.models = models::rank(&self.hw, &models::installed());
                 self.status.clear();
+                if prepared.prompt_tps.is_some_and(|t| models::slow(t, 0.)) {
+                    self.status = "Slow model warm-up. Try a smaller model in Models (F2).".into();
+                }
                 // A message sent during loading goes out now.
                 self.start_run(http.clone());
             }
@@ -723,6 +830,10 @@ impl App {
     fn send(&mut self, http: reqwest::Client) {
         self.queue(http, false)
     }
+    /// The twyn is saying hello, which doesn't keep the user from writing.
+    pub fn greeting(&self) -> bool {
+        self.run.as_ref().is_some_and(|r| r.opener)
+    }
     /// Let the twyn speak first in a fresh chat, as soon as the model is ready.
     fn greet(&mut self, http: reqwest::Client) {
         self.queue(http, true)
@@ -734,6 +845,7 @@ impl App {
         }
         self.status.clear();
         self.scroll = 0;
+        self.after = 0;
         self.run = Some(Run {
             task: None,
             rx: None,
@@ -763,6 +875,7 @@ impl App {
         let turns = self.chats[i].turns.clone();
         let (memory, _) = self.memory(i);
         let messages = local::context_with(&turns, &self.chats[i].draft, &memory);
+        let chat_id = self.chats[i].id;
         let (tx, rx) = mpsc::unbounded_channel();
         self.debug.requests += 1;
         self.debug.last = None;
@@ -771,7 +884,10 @@ impl App {
             let res = if opener {
                 local::greet(&http, &at, &turns, &memory, &tx).await
             } else {
-                local::agent(http, at, messages, &tx).await
+                match twyn::activity::Run::new(Some(chat_id), "terminal") {
+                    Ok(run) => run.track(local::agent(http, at, messages, &tx)).await,
+                    Err(e) => Err(e),
+                }
             };
             let _ = tx.send(Update::Done(res));
         });
@@ -784,7 +900,10 @@ impl App {
     /// turns that summary covers.
     fn memory(&self, i: usize) -> (local::Memory, usize) {
         let context = self.engine.as_ref().map_or(4096, |e| e.endpoint().context);
-        store::memory(&self.db, self.chats[i].id, context)
+        let (mut memory, covered) = store::memory(&self.db, self.chats[i].id, context);
+        memory.surroundings = " Current interface: Twyn terminal.".into();
+        memory.describe_model(&self.model, Some(twyn::update::automatic(&self.db)));
+        (memory, covered)
     }
 
     /// Fold the older part of chat `i` into its summary when it no longer fits, in the background.
@@ -890,6 +1009,17 @@ impl App {
         let Some(run) = &mut self.run else {
             return Ok(());
         };
+        if run.ask.as_ref().is_some_and(|ask| ask.reply.is_closed()) {
+            run.ask = None;
+        }
+        if self
+            .routines
+            .pending
+            .as_ref()
+            .is_some_and(|(_, decision)| decision.is_closed())
+        {
+            self.routines.pending = None;
+        }
         let Some(rx) = run.rx.as_mut() else {
             return Ok(());
         };
@@ -968,14 +1098,17 @@ impl App {
                     }
                     local::reply::step(&mut run.text, &t);
                 }
-                Update::Ask { label, sudo, reply } => {
-                    // Reuse a password the user already typed this session.
-                    let sudo = sudo && self.sudo_password.is_none();
+                Update::Ask {
+                    label,
+                    explanation,
+                    sudo,
+                    reply,
+                    ..
+                } => {
                     run.ask = Some(Ask {
-                        label,
+                        label: format!("{} · {}\n{label}", explanation.level, explanation.summary),
                         sudo,
                         reply,
-                        password: String::new(),
                         lines: 0.into(),
                         shown: 0.into(),
                         scroll: 0.into(),
@@ -1047,12 +1180,33 @@ fn frame(t: &mut ratatui::DefaultTerminal, draw: impl FnOnce(&mut ratatui::Frame
 }
 
 async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
+    let mut review: Option<(Vec<String>, usize)> = None;
+    let mut tour = twyn::tour::pending(&app.db).then_some(0usize);
+    // An event read while looking for the end of a paste, waiting its turn.
+    let mut held = None;
     let http = local::client()?;
     app.refresh(&http);
     if update::due(&app.db) {
         app.check_updates(&http, false);
     }
     loop {
+        let locked = lockdown::enabled();
+        if app.locked != locked {
+            review = None;
+            app.cancel_work();
+            app.locked = locked;
+            app.settings.lock_confirm = None;
+            app.settings.auto_check = None;
+            app.routines = Default::default();
+            app.onboard = None;
+            if matches!(app.screen, Screen::Onboard | Screen::Models { .. }) {
+                app.go_home()?;
+            }
+            servers::remember(store::known_servers(&app.db));
+            servers::detect(&http).await;
+            app.model = store::get(&app.db, "model").unwrap_or_default();
+            app.refresh(&http);
+        }
         app.update()?;
         app.poll_updates().await?;
         app.poll_engine(&http).await?;
@@ -1090,7 +1244,29 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
         } else {
             app.debug.telemetry = Default::default();
         }
-        if let (Screen::Onboard, Some(ob)) = (&app.screen, &app.onboard) {
+        let mut visible = false;
+        if let Some((urls, index)) = &review {
+            frame(t, |f| {
+                use ratatui::widgets::{Paragraph, Wrap};
+                let area = f.area();
+                let prompt = Paragraph::new(format!(
+                    "Network server {} of {}\n\n{}\n\n{}\n\nLeft/right: browse    Y: allow this address    Esc: cancel",
+                    index + 1, urls.len(), urls[*index], servers::DISCLOSURE
+                )).wrap(Wrap { trim: false });
+                visible =
+                    area.width > 0 && prompt.line_count(area.width) <= usize::from(area.height);
+                if visible {
+                    f.render_widget(prompt, area);
+                } else {
+                    f.render_widget(
+                        Paragraph::new("Enlarge the terminal to review this address or press Esc."),
+                        area,
+                    );
+                }
+            })?;
+        } else if let Some(index) = tour {
+            frame(t, |f| ui::tour(f, index))?;
+        } else if let (Screen::Onboard, Some(ob)) = (&app.screen, &app.onboard) {
             let ready = app.engine.as_ref().is_some_and(|e| e.model == app.model);
             let error = if app.setup.is_none() && !ready {
                 app.status.as_str()
@@ -1107,7 +1283,8 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
         } else {
             frame(t, |f| ui::draw(f, &app))?;
         }
-        let busy = app.run.is_some()
+        let busy = (tour.is_some() && !ui::reduced_motion())
+            || app.run.is_some()
             || matches!(
                 app.updates,
                 Updates::Checking { .. } | Updates::Installing { .. }
@@ -1123,11 +1300,18 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
                 .unwrap_or(Duration::MAX)
                 .min(Duration::from_millis(500))
         };
-        if !event::poll(wait)? {
+        if held.is_none() && !event::poll(wait)? {
             continue;
         }
-        let Event::Key(k) = event::read()? else {
-            continue;
+        let k = match held.take().map_or_else(event::read, Ok)? {
+            Event::Key(k) => k,
+            Event::Paste(text) => {
+                if review.is_none() && tour.is_none() {
+                    app.paste(&http, &input::clean(&text))?;
+                }
+                continue;
+            }
+            _ => continue,
         };
         if k.kind == KeyEventKind::Release {
             continue;
@@ -1136,9 +1320,54 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
         if ctrl && matches!(k.code, K::Char('q' | 'c')) {
             break;
         }
+        if let Some((urls, index)) = review.take() {
+            match k.code {
+                K::Esc => {}
+                K::Char('y' | 'Y') if visible && !ctrl && k.kind == KeyEventKind::Press => {
+                    let url = &urls[index];
+                    app.note = match servers::approve(url) {
+                        Ok(()) => {
+                            let found = servers::detect(&http).await;
+                            if found.iter().any(|f| &f.url == url) {
+                                format!("Approved {url}. Choose a model.")
+                            } else {
+                                format!("Approved {url}. No new models answered.")
+                            }
+                        }
+                        Err(e) => e.to_string(),
+                    };
+                }
+                _ => {
+                    let next = match k.code {
+                        K::Left => (index + urls.len() - 1) % urls.len(),
+                        K::Right => (index + 1) % urls.len(),
+                        _ => index,
+                    };
+                    review = Some((urls, next));
+                }
+            }
+            continue;
+        }
+        if let Some(index) = tour {
+            match k.code {
+                K::Left | K::Backspace => tour = Some(index.saturating_sub(1)),
+                K::Right | K::Enter | K::Char(' ') if index + 1 < twyn::tour::SCENES.len() => {
+                    tour = Some(index + 1)
+                }
+                K::Right | K::Enter | K::Char(' ') | K::Esc => {
+                    twyn::tour::dismiss(&app.db)?;
+                    tour = None;
+                }
+                _ => {}
+            }
+            continue;
+        }
         let onboarding = app.onboard.is_some();
         if !onboarding && (app.routines.open || app.routines.pending.is_some()) {
-            app.routines.key(&app.db, k.code)?;
+            if let Err(e) = app.routines.key(&app.db, k.code) {
+                app.routines.alert = format!("Could not update routines: {e}");
+                app.routines.open = false;
+            }
             continue;
         }
         if app.debug.help {
@@ -1170,13 +1399,34 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
                 _ => {}
             }
         }
+        if matches!(app.screen, Screen::Settings)
+            && app.settings.lock_confirm.is_some()
+            && (matches!(k.code, K::F(_)) || ctrl)
+        {
+            continue;
+        }
         if k.code == K::F(3) && app.run.is_none() && !onboarding {
+            if app.locked {
+                app.status = "Routines are paused in Lockdown".into();
+                continue;
+            }
             app.routines.open = true;
             app.routines.alert.clear();
             app.routines.refresh(&app.db)?;
             continue;
         }
         match k.code {
+            K::Char('n' | 'N')
+                if !ctrl && !locked && matches!(app.screen, Screen::Models { .. }) =>
+            {
+                let urls = servers::pending();
+                if urls.is_empty() {
+                    app.note = "No network addresses awaiting approval.".into();
+                } else {
+                    review = Some((urls, 0));
+                }
+                continue;
+            }
             K::Char('q' | 'c') if ctrl => break,
             K::Char('d') if ctrl && matches!(app.screen, Screen::Chat(_)) => {
                 app.debug.open = !app.debug.open;
@@ -1210,6 +1460,16 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
             Screen::Settings => {
                 let action = settings::key(&mut app.settings, &app.model, k.code);
                 match action {
+                    settings::Action::Research(forward) => {
+                        twyn::research::save(&app.db, twyn::research::current().cycle(forward))?
+                    }
+                    settings::Action::Replay => tour = Some(0),
+                    settings::Action::Lockdown(on) => {
+                        app.settings.note = match lockdown::set(on) {
+                            Ok(()) => format!("Lockdown is {}", if on { "on" } else { "off" }),
+                            Err(e) => format!("Couldn't save Lockdown: {e}"),
+                        };
+                    }
                     settings::Action::None => {}
                     settings::Action::Home => app.go_home()?,
                     settings::Action::Me => app.open_me(),
@@ -1218,6 +1478,9 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
                         app.set("theme", name)?;
                     }
                     settings::Action::Models => app.open_models(None),
+                    settings::Action::AutoMode(mode) => {
+                        tools::save_permission_mode(&app.db, &app.model, mode)?
+                    }
                     settings::Action::AutoUpdate => {
                         app.auto_update = !app.auto_update;
                         update::set_automatic(&app.db, app.auto_update)?;
@@ -1263,7 +1526,15 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
             Screen::Home {
                 selected,
                 confirm_delete,
-            } => home_key(&mut app, k.code, selected, confirm_delete)?,
+            } => home_key(&mut app, k.code, ctrl, selected, confirm_delete)?,
+            Screen::Chat(_)
+                if cfg!(windows)
+                    && k.code == K::Enter
+                    && (app.run.is_none() || app.greeting())
+                    && more_text(&mut held)? =>
+            {
+                app.paste(&http, "\n")?
+            }
             Screen::Chat(i) => chat_key(&mut app, &http, k.code, ctrl, i)?,
             Screen::Models {
                 selected,
@@ -1275,10 +1546,33 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
     Ok(())
 }
 
+/// Whether more text is right behind this key press. Windows reports a paste as key presses,
+/// so an Enter with text behind it is one of the paste's line breaks.
+fn more_text(held: &mut Option<Event>) -> Result<bool> {
+    while held.is_none() && event::poll(Duration::ZERO)? {
+        let next = event::read()?;
+        if !matches!(&next, Event::Key(k) if k.kind == KeyEventKind::Release) {
+            *held = Some(next);
+        }
+    }
+    Ok(match held {
+        Some(Event::Key(k)) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
+            matches!(k.code, K::Char(_) | K::Enter | K::Tab)
+        }
+        _ => false,
+    })
+}
+
 /// Home rows: 0 New chat, 1 Me, 2 Settings, then recent chats.
 pub const HOME_FIXED: usize = 3;
 
-fn home_key(app: &mut App, key: K, selected: usize, confirm_delete: bool) -> Result<()> {
+fn home_key(
+    app: &mut App,
+    key: K,
+    ctrl: bool,
+    selected: usize,
+    confirm_delete: bool,
+) -> Result<()> {
     let rows = app.chats.len() + HOME_FIXED;
     let mut next = (selected, false);
     match key {
@@ -1320,7 +1614,7 @@ fn home_key(app: &mut App, key: K, selected: usize, confirm_delete: bool) -> Res
             }
         }
         // Typing anything starts a new chat with it.
-        K::Char(ch) if !ch.is_control() => {
+        K::Char(ch) if !ctrl && !ch.is_control() => {
             app.new_chat()?;
             app.chats[0].draft.push(ch);
             return Ok(());
@@ -1359,12 +1653,8 @@ fn onboard_key(app: &mut App, http: &reqwest::Client, key: K) -> Result<()> {
             }
             app.status.clear();
         }
-        onboard::Action::Named => {
-            if app.ready() {
-                app.finish_onboarding()?;
-            }
-        }
-        onboard::Action::Retry => {
+        onboard::Action::Named if app.ready() => app.finish_onboarding()?,
+        onboard::Action::Named | onboard::Action::Retry => {
             if app.setup.is_none() && !app.ready() {
                 app.status.clear();
                 app.ensure_engine(http);
@@ -1376,9 +1666,24 @@ fn onboard_key(app: &mut App, http: &reqwest::Client, key: K) -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn enter_tries_setup_again_with_or_without_a_name() {
+    for name in ["", "Ada"] {
+        let mut app = test_app();
+        let mut ob = onboard::Onboard::new(&app.hw);
+        ob.stage = onboard::Stage::Name;
+        ob.name = name.into();
+        app.onboard = Some(ob);
+        app.status = "No internet connection".into();
+        onboard_key(&mut app, &reqwest::Client::new(), K::Enter).unwrap();
+        assert!(app.setup.is_some(), "with the name {name:?}");
+    }
+}
+
 /// Erase everything Twyn keeps (and only that), then start over as a brand-new user.
 /// Open a new GitHub issue in the browser, with the version filled in.
 fn open_feedback() -> Result<()> {
+    lockdown::require_online()?;
     let url = report::feedback_url();
     let mut cmd = if cfg!(target_os = "macos") {
         let mut c = std::process::Command::new("open");
@@ -1406,18 +1711,35 @@ fn open_feedback() -> Result<()> {
     Ok(())
 }
 
+impl App {
+    fn cancel_work(&mut self) {
+        if let Some(r) = self.run.take()
+            && let Some(t) = r.task
+        {
+            t.abort();
+        }
+        if let Some(s) = self.setup.take() {
+            s.task.abort();
+        }
+        if let Some(d) = self.download.take() {
+            d.task.abort();
+        }
+        if let Some(b) = self.bench.take() {
+            b.task.abort();
+        }
+        match std::mem::take(&mut self.updates) {
+            Updates::Checking { task, .. } => task.abort(),
+            Updates::Installing { task, .. } => task.abort(),
+            _ => {}
+        }
+        self.engine = None;
+        self.test_after_load = None;
+        self.greet_pending = false;
+    }
+}
+
 fn factory_reset(mut app: App) -> Result<App> {
-    if let Some(r) = app.run.take()
-        && let Some(t) = r.task
-    {
-        t.abort();
-    }
-    if let Some(s) = app.setup.take() {
-        s.task.abort();
-    }
-    if let Some(d) = app.download.take() {
-        d.task.abort();
-    }
+    app.cancel_work();
     // Stops the engine (it's killed when dropped) and closes the database.
     drop(app);
     store::erase_all()?;
@@ -1436,6 +1758,9 @@ fn models_key(
 ) -> Result<()> {
     let rows = app.model_rows();
     let Some(row) = rows.get(selected) else {
+        if key == K::Esc {
+            return app.go_home();
+        }
         app.screen = Screen::Models {
             selected: 0,
             back,
@@ -1445,6 +1770,10 @@ fn models_key(
     };
     let busy = app.run.is_some() || app.bench.is_some();
     let test = matches!(key, K::Char('t' | 'T'));
+    if test && app.locked {
+        app.note = "The model test requires tools paused in Lockdown".into();
+        return Ok(());
+    }
     let mut next = (selected, false);
     // Picking manually during onboarding: back to the three twyns, or on to naming.
     if app.onboard.is_some() {
@@ -1454,7 +1783,12 @@ fn models_key(
                 return Ok(());
             }
             K::Enter => {
+                let warning = format!(
+                    "{} may be too big here. Enter again to use it anyway",
+                    row.label
+                );
                 match row.catalog.clone() {
+                    Some(_) if !row.fits && app.note != warning => app.note = warning,
                     Some(m) => {
                         if app.model != m.id
                             && let Some(s) = app.setup.take()
@@ -1518,6 +1852,10 @@ fn models_key(
         }
         K::Enter => {
             app.use_model(http, &row.id)?;
+            if app.settings.auto_check.is_some() {
+                app.screen = Screen::Settings;
+                return Ok(());
+            }
             app.note = format!("Using {}", row.label);
         }
         K::Char('t' | 'T') => app.start_test(http, &row.id)?,
@@ -1541,8 +1879,42 @@ fn models_key(
     Ok(())
 }
 
+#[tokio::test]
+async fn setup_warns_before_a_model_that_is_too_big() {
+    let mut app = test_app();
+    app.onboard = Some(onboard::Onboard::new(&app.hw));
+    app.hw.ram_gb = 4.0;
+    app.hw.gpu = None;
+    let rows = app.model_rows();
+    let selected = rows.iter().position(|r| !r.fits).unwrap();
+    // Already loading, so that nothing here starts a real download.
+    app.model = rows[selected].id.clone();
+    app.setup = Some(Setup {
+        stage: String::new(),
+        model: String::new(),
+        percent: None,
+        progress: mpsc::unbounded_channel().1,
+        task: tokio::spawn(std::future::pending()),
+    });
+    app.open_models(None);
+    let http = reqwest::Client::new();
+    models_key(&mut app, &http, K::Enter, selected, None, false).unwrap();
+    assert!(app.note.contains("too big"), "{}", app.note);
+    assert!(matches!(app.screen, Screen::Models { .. }));
+    models_key(&mut app, &http, K::Enter, selected, None, false).unwrap();
+    assert!(matches!(app.screen, Screen::Onboard));
+}
+
 fn chat_key(app: &mut App, http: &reqwest::Client, key: K, ctrl: bool, i: usize) -> Result<()> {
-    if let Some(r) = &mut app.run {
+    if app.greeting() && key != K::Esc {
+        // The user can write during the greeting; sending or leaving ends it.
+        let send = key == K::Enter && !app.chats[i].draft.trim().is_empty();
+        if (send || ctrl && key == K::Char('n'))
+            && let Some(t) = app.run.take().and_then(|r| r.task)
+        {
+            t.abort();
+        }
+    } else if let Some(r) = &mut app.run {
         if let Some(ask) = &mut r.ask {
             match key {
                 K::Down | K::PageDown | K::Up | K::PageUp => {
@@ -1569,21 +1941,11 @@ fn chat_key(app: &mut App, http: &reqwest::Client, key: K, ctrl: bool, i: usize)
                         return Ok(());
                     }
                     let ask = r.ask.take().unwrap();
-                    let pw = if ask.sudo {
-                        app.sudo_password = Some(ask.password.clone());
-                        ask.password
-                    } else {
-                        app.sudo_password.clone().unwrap_or_default()
-                    };
-                    let _ = ask.reply.send(Some(pw));
+                    let _ = ask.reply.send(true);
                 }
                 K::Esc => {
-                    let _ = r.ask.take().unwrap().reply.send(None);
+                    let _ = r.ask.take().unwrap().reply.send(false);
                 }
-                K::Backspace if ask.sudo => {
-                    ask.password.pop();
-                }
-                K::Char(ch) if ask.sudo && !ctrl => ask.password.push(ch),
                 _ => {}
             }
         } else if key == K::Esc {
@@ -1593,7 +1955,7 @@ fn chat_key(app: &mut App, http: &reqwest::Client, key: K, ctrl: bool, i: usize)
             let ran = !r.text.trim().is_empty();
             app.run = None;
             app.status = if ran {
-                "Stopped · steps so far are not saved; your message is kept".into()
+                "Stopped · check twyn activity before retrying. Message kept.".into()
             } else {
                 "Stopped · your message is kept".into()
             }
@@ -1612,33 +1974,85 @@ fn chat_key(app: &mut App, http: &reqwest::Client, key: K, ctrl: bool, i: usize)
             return app.command(i);
         }
         K::Enter => app.send(http.clone()),
-        K::Backspace => {
-            app.chats[i].draft.pop();
-        }
         K::Char('u') if ctrl => app.chats[i].draft.clear(),
-        K::Char(ch)
-            if !ctrl && !ch.is_control() && app.chats[i].draft.len() + ch.len_utf8() <= 4000 =>
-        {
-            app.chats[i].draft.push(ch)
-        }
-        _ => return Ok(()),
+        K::Char(_) if ctrl => return Ok(()),
+        _ => input::edit(&mut app.chats[i].draft, &mut app.after, key),
     }
     app.persist_draft()
+}
+
+/// Give the terminal back as it was.
+fn restore() {
+    let _ = crossterm::execute!(std::io::stdout(), event::DisableBracketedPaste);
+    ratatui::restore();
+}
+
+/// Refuse options the app doesn't know, rather than open as if they had worked.
+fn check_options(args: &[String]) -> Result<()> {
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--debug" | install::IN_TERMINAL => {}
+            "--theme" => {
+                let name = args.next().unwrap_or_default();
+                anyhow::ensure!(
+                    ui::THEMES.iter().any(|t| t.name == name),
+                    "No theme named \"{name}\". `twyn --themes` lists them."
+                );
+            }
+            _ => anyhow::bail!("Unknown option {arg}. `twyn --help` lists them."),
+        }
+    }
+    Ok(())
 }
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<()> {
     report::install_crash_handler(|path, copied| {
         // Out of full-screen mode, then explain and keep the window open until it's read.
-        ratatui::restore();
+        restore();
         report::explain("Twyn crashed. Sorry about that!", path, copied);
     });
     let args: Vec<String> = std::env::args().collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
+    if args.get(1).is_some_and(|a| a == "activity") {
+        let unresolved = args.get(2).is_some_and(|s| s == "--unresolved");
+        anyhow::ensure!(
+            args.len() == 2 || (args.len() == 3 && unresolved),
+            "Usage: twyn activity [--unresolved]"
+        );
+        let rows = twyn::activity::list(&store::open()?, unresolved)?;
+        if rows.is_empty() {
+            println!(
+                "{}",
+                if unresolved {
+                    "No dispatched tools with unknown outcomes."
+                } else {
+                    "No recorded tool requests."
+                }
+            );
+        } else if unresolved {
+            println!(
+                "These tools may still be running. Check the target before retrying; no action was repeated."
+            );
+        }
+        for row in rows {
+            println!("{row}");
+        }
+        return Ok(());
+    }
+    if matches!(
+        args.get(1).map(String::as_str),
+        Some("--lockdown" | "lockdown")
+    ) {
+        return cli::lockdown(&args[2..]);
+    }
+    if args.get(1).is_some_and(|a| a == "--help" || a == "-h") {
         println!(
             "twyn {}\n\nA local AI assistant for your terminal.\n\nusage:\n  twyn                        open the app\n  twyn ask [--yes] [QUESTION] ask from a script or a pipe\n  twyn report                 save a problem report\n  twyn --version              print the version\n  twyn --help                 this text\n\nEnvironment:\n  TWYN_HOME        keep Twyn's data somewhere else\n  TWYN_CONTEXT     limit how much conversation it holds (tokens)\n  TWYN_ENGINE      force an engine: cuda13, cuda12, gpu or cpu\n  TWYN_NO_INSTALL  Windows: run without installing",
             changelog::VERSION
         );
+        println!("  twyn --lockdown on|off|status  set or check offline mode for both apps");
+        println!("  twyn activity [--unresolved]   recent receipts or all unknown dispatches");
         return Ok(());
     }
     // Before anything else: no install, data folder, scan or download just to print this.
@@ -1674,22 +2088,28 @@ async fn main() -> Result<()> {
     }
     if std::env::args().any(|a| a == "--hardware") {
         let hw = hardware::Hardware::detect();
-        let pick = models::recommend(&hw);
+        let Some(pick) = models::recommend(&hw) else {
+            println!(
+                "{}\nNo model recommended for responsive chat with the memory currently available.",
+                hw.summary()
+            );
+            return Ok(());
+        };
         println!(
             "{}\nModel budget: {:.1} GB\nEngine: {}\nRecommended: {} ({:.1} GB download)",
             hw.summary(),
             hw.model_budget_gb(),
             if engine::uses_gpu(&hw) { "GPU" } else { "CPU" },
             pick.label,
-            pick.bytes as f64 / hardware::GB
+            pick.total_bytes() as f64 / hardware::GB
         );
         return Ok(());
     }
-    let db = store::open()?;
     if args.get(1).is_some_and(|a| a == "ask") {
-        drop(db);
         return cli::ask(&args[2..]).await;
     }
+    check_options(&args[1..])?;
+    let db = store::open()?;
     // One window at a time, so two copies don't each start an engine for the same model.
     let Some(_lock) = store::lock()? else {
         println!("Twyn is already open in another window. Close it first.");
@@ -1709,8 +2129,9 @@ async fn main() -> Result<()> {
     }
     let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::SetTitle("Twyn"));
     let mut t = ratatui::init();
+    let _ = crossterm::execute!(std::io::stdout(), event::EnableBracketedPaste);
     let result = run(&mut t, app).await;
-    ratatui::restore();
+    restore();
     if let Err(e) = &result {
         log_error(e);
         let (path, copied) = report::send(Some(&format!("{e:#}")));
@@ -1721,4 +2142,74 @@ async fn main() -> Result<()> {
         );
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An app with an empty data folder and a model that never finishes loading.
+    fn app() -> App {
+        let mut app = test_app();
+        app.setup = Some(Setup {
+            stage: String::new(),
+            model: String::new(),
+            percent: None,
+            progress: mpsc::unbounded_channel().1,
+            task: tokio::spawn(std::future::pending()),
+        });
+        app
+    }
+
+    #[tokio::test]
+    async fn writing_during_the_greeting() {
+        let (mut app, http) = (app(), reqwest::Client::new());
+        app.new_chat().unwrap();
+        app.greet(http.clone());
+        for c in "hi".chars() {
+            chat_key(&mut app, &http, K::Char(c), false, 0).unwrap();
+        }
+        assert_eq!(app.chats[0].draft, "hi");
+        assert!(app.greeting());
+        chat_key(&mut app, &http, K::Enter, false, 0).unwrap();
+        assert!(app.run.as_ref().is_some_and(|r| !r.opener));
+    }
+
+    #[tokio::test]
+    async fn shortcuts_on_home_type_nothing() {
+        let mut app = app();
+        let chats = app.chats.len();
+        home_key(&mut app, K::Char('d'), true, 0, false).unwrap();
+        assert_eq!(app.chats.len(), chats);
+        home_key(&mut app, K::Char('d'), false, 0, false).unwrap();
+        assert_eq!(app.chats[0].draft, "d");
+    }
+
+    #[tokio::test]
+    async fn settings_names_stand_apart() {
+        let mut app = app();
+        app.open_settings();
+        let mut screen =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 40)).unwrap();
+        screen.draw(|f| ui::draw(f, &app)).unwrap();
+        let shown = screen.backend().to_string();
+        assert!(shown.contains("Send a problem report for when"), "{shown}");
+    }
+
+    #[test]
+    fn unknown_options_are_refused() {
+        let check =
+            |args: &[&str]| check_options(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+        let theme = ui::THEMES[1].name;
+        assert!(check(&[]).is_ok());
+        assert!(check(&["--theme", theme, "--debug", install::IN_TERMINAL]).is_ok());
+        for args in [
+            &["--them", theme][..],
+            &["--theme", "nope"],
+            &["--theme"],
+            &["hi"],
+        ] {
+            assert!(check(args).is_err(), "{args:?}");
+        }
+    }
 }

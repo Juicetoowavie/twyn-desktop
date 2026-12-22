@@ -2,6 +2,27 @@
 
 Newest release first. Twyn shows these notes in Settings → What's new.
 
+## 0.0.3-alpha
+
+- Web research: choose Quick, Standard or Deep in Settings. Deep can read more pages and search again when information is missing.
+- Abilities: open the right sidebar to choose which tools Twyn can use and when it should ask. Debug lives beside it.
+- Lockdown: keep using installed models, verified local models in TabbyAPI, Ollama or LM Studio, and the local Worldpapers HUD. Network servers, cloud models, web access, downloads, updates, file and command tools, and routines pause.
+- On desktop, search saved messages and right-click a chat to pin it. Me and Settings are now at the bottom of the sidebar.
+- Keep typing while your model is offline. Select Wake to reconnect without losing your draft.
+- Replies now format headings, lists and code. A short notice tells you when Twyn saves a new fact to Me.
+- Each chat keeps its own draft across desktop and terminal. You can type your next message while a reply streams.
+- `twyn ask --yes` only approves supported simple commands and ordinary writes. Explicit Ask rules still apply, and new routines need interactive review.
+- Choose Safe, Auto or Unsafe in Settings → Access → Permissions on desktop or Settings → Permissions in the terminal. Auto can overwrite files. Unsafe also allows single-file deletion on Unix. Keep backups.
+- Twyn no longer asks for or stores your computer password. On Linux, supported administrator commands use the system authentication dialog after your approval. Other administrator commands must be reviewed separately in your own terminal.
+- A short update tour shows what changed. Tap to advance one feature at a time or replay it from Settings.
+- Settings → Integrations brings Worldpapers setup and disconnection together. Open Support Twyn at the bottom of Settings to star or share the project.
+
+Good to know:
+
+- With a compatible Worldpapers installation on Cinnamon, the HUD can follow the latest desktop exchange or switch to its own chat in Recent. Both views show the same activity. Earlier temporary exchanges cannot be recovered.
+- Lockdown controls Twyn's own activity. Only connect local model apps you trust. Twyn cannot stop other applications from forwarding data or undo requests already sent.
+- Windows and macOS builds are experimental. The installers do not have a Windows publisher certificate or Apple notarization.
+
 ## 0.0.2-alpha
 
 - Twyn for desktop: the same Twyn in its own window, with an installer for Windows, macOS and Linux. Double-click to install; no terminal needed. It shares chats, your Me page and your twyns with the terminal app.

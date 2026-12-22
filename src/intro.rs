@@ -47,18 +47,21 @@ pub fn scan(hw: &Hardware) -> Vec<ScanItem> {
             ),
             hw.flex(),
         ),
+        // Apple Silicon's graphics are built into the chip and share its memory.
+        None if hw.unified() => item(
+            "graphics",
+            format!("{} graphics · shares the memory", hw.cpu.trim()),
+            false,
+        ),
         None => item("graphics", "none for AI".into(), false),
     });
-    items.push(item(
-        "fast math",
-        if hw.avx2 {
-            "yes (AVX2)"
-        } else {
-            "no, older chip"
-        }
-        .into(),
-        false,
-    ));
+    // AVX2 is an Intel/AMD feature; ARM chips (Apple Silicon included) have their own.
+    let fast_math = match (cfg!(target_arch = "x86_64"), hw.avx2) {
+        (true, true) => "yes (AVX2)",
+        (true, false) => "no, older chip",
+        (false, _) => "yes, built into the chip",
+    };
+    items.push(item("fast math", fast_math.into(), false));
     items.push(item(
         "room for AI",
         format!("{:.1} GB", hw.model_budget_gb()),
@@ -77,7 +80,7 @@ pub fn scan(hw: &Hardware) -> Vec<ScanItem> {
 /// The twyns offered on this computer, and which one Twyn recommends.
 pub fn choices(hw: &Hardware) -> (Vec<CatalogModel>, String) {
     let mut choices = models::choices(hw);
-    let mut recommended = models::recommend(hw).id;
+    let mut recommended = models::recommend(hw).map(|m| m.id).unwrap_or_default();
     // A model the user already runs comes first: ready now, nothing to download.
     if let Some(f) = servers::best() {
         // Don't also offer a download of the very model they already run.
@@ -93,7 +96,10 @@ pub fn choices(hw: &Hardware) -> (Vec<CatalogModel>, String) {
                 .unwrap_or(0);
             choices.remove(drop);
         }
-        recommended = f.id.clone();
+        // A server being reachable says nothing about how fast it answers.
+        if !choices.iter().any(|m| m.id == recommended) {
+            recommended.clear();
+        }
         choices.insert(0, servers::as_choice(&f));
     }
     (choices, recommended)
@@ -114,7 +120,7 @@ pub fn skills(hw: &Hardware, m: &CatalogModel) -> Vec<Skill> {
     if servers::get(&m.id).is_some() {
         return vec![];
     }
-    let need = models::needed_gb(m.bytes);
+    let need = models::needed_gb(m.total_bytes());
     let speed = models::estimate(hw, m).unwrap_or(0.0);
     let memory = hw.ram_gb + hw.gpu_memory_gb() * f64::from(!hw.unified());
     vec![
@@ -134,14 +140,17 @@ pub fn skills(hw: &Hardware, m: &CatalogModel) -> Vec<Skill> {
         Skill {
             name: "Speed",
             value: (speed / 60.0).min(1.0),
-            what: format!("about {:.0} words a second here", speed * 0.75),
+            what: format!(
+                "estimated {:.0} words a second after the reply starts",
+                speed * 0.75
+            ),
         },
         Skill {
             name: "Weight",
             value: (need / memory.max(1.0)).min(1.0),
             what: format!(
                 "{need:.1} GB of your {memory:.0} GB · {:.1} GB download",
-                m.bytes as f64 / GB
+                m.total_bytes() as f64 / GB
             ),
         },
     ]
@@ -153,13 +162,13 @@ pub fn served_facts(m: &CatalogModel) -> Vec<(&'static str, String)> {
         return vec![];
     };
     vec![
-        ("Speed", format!("as fast as {} runs it here", found.app)),
+        ("Server", found.url),
         (
             "Download",
             if found.local {
                 "none, it's already on this computer"
             } else {
-                "none, it runs on another computer"
+                "none, it uses a network address"
             }
             .into(),
         ),
@@ -169,7 +178,7 @@ pub fn served_facts(m: &CatalogModel) -> Vec<(&'static str, String)> {
 
 /// "This is a gaming-tier computer." The tier of the twyn recommended here.
 pub fn tier_line(hw: &Hardware) -> Option<String> {
-    let tier = models::recommend(hw).tier;
+    let tier = models::recommend(hw)?.tier;
     if tier.is_empty() {
         return None;
     }

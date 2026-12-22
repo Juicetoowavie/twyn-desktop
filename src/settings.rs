@@ -13,7 +13,9 @@ use tui_textarea::TextArea;
 
 #[derive(Default)]
 pub struct State {
+    pub lock_confirm: Option<bool>,
     pub selected: usize,
+    pub auto_check: Option<bool>,
     /// Renaming your twyn: the name being typed.
     pub renaming: Option<String>,
     /// Factory reset asked for: what has been typed to confirm.
@@ -27,6 +29,9 @@ pub struct State {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Row {
+    Research,
+    Lockdown,
+    AutoMode,
     Name,
     Model,
     Theme,
@@ -38,9 +43,12 @@ enum Row {
     Report,
     Reset,
 }
-const ROWS: [Row; 10] = [
+const ROWS: [Row; 13] = [
+    Row::Lockdown,
     Row::Name,
     Row::Model,
+    Row::AutoMode,
+    Row::Research,
     Row::Theme,
     Row::Me,
     Row::WhatsNew,
@@ -54,6 +62,10 @@ const CONFIRM_WORD: &str = "RESET";
 
 /// What a key press in Settings asks the app to do.
 pub enum Action {
+    Research(bool),
+    Replay,
+    Lockdown(bool),
+    AutoMode(&'static str),
     None,
     Home,
     Models,
@@ -70,13 +82,59 @@ pub enum Action {
     FactoryReset,
 }
 
+#[test]
+fn lockdown_needs_explicit_confirmation_in_both_directions() {
+    for on in [false, true] {
+        let mut state = State {
+            lock_confirm: Some(on),
+            ..Default::default()
+        };
+        assert!(matches!(key(&mut state, "", K::Enter), Action::None));
+        assert!(matches!(key(&mut state, "", K::Esc), Action::None));
+        assert_eq!(state.lock_confirm, None);
+        state.lock_confirm = Some(on);
+        assert!(
+            matches!(key(&mut state, "", K::Char('y')), Action::Lockdown(value) if value == on)
+        );
+        assert_eq!(state.lock_confirm, None);
+    }
+}
+
 pub fn key(s: &mut State, model: &str, code: K) -> Action {
+    if let Some(on) = s.lock_confirm {
+        match code {
+            K::Esc | K::Char('n') => s.lock_confirm = None,
+            K::Char('y' | 'Y') => {
+                s.lock_confirm = None;
+                return Action::Lockdown(on);
+            }
+            _ => {}
+        }
+        return Action::None;
+    }
+    if let Some(checked) = s.auto_check {
+        match code {
+            K::Esc => s.auto_check = None,
+            K::Char(' ') => s.auto_check = Some(!checked),
+            K::Enter if checked => {
+                s.auto_check = None;
+                return Action::AutoMode(if crate::tools::auto() {
+                    "unsafe"
+                } else {
+                    "auto"
+                });
+            }
+            _ => (),
+        }
+        return Action::None;
+    }
     if let Some(offset) = &mut s.whats_new {
         let max = s.whats_new_max.get();
         let page = 10;
         // The terminal may have grown since it was scrolled.
         *offset = (*offset).min(max);
         match code {
+            K::Char('r') if !twyn::tour::SCENES.is_empty() => return Action::Replay,
             K::Esc | K::Backspace | K::Left => s.whats_new = None,
             K::Up => *offset = offset.saturating_sub(1),
             K::Down => *offset = offset.saturating_add(1).min(max),
@@ -123,6 +181,16 @@ pub fn key(s: &mut State, model: &str, code: K) -> Action {
     }
     s.note.clear();
     let row = ROWS[s.selected.min(ROWS.len() - 1)];
+    if twyn::lockdown::enabled()
+        && matches!(
+            row,
+            Row::Research | Row::AutoMode | Row::AutoUpdate | Row::Update | Row::Feedback
+        )
+        && matches!(code, K::Left | K::Right | K::Enter | K::Char(' '))
+    {
+        s.note = "Unavailable in Lockdown".into();
+        return Action::None;
+    }
     let cycle = |step: isize| {
         let now = ui::THEMES
             .iter()
@@ -133,6 +201,9 @@ pub fn key(s: &mut State, model: &str, code: K) -> Action {
     };
     match code {
         K::Esc => Action::Home,
+        K::Char('s' | 'S') if row == Row::AutoMode && !twyn::lockdown::enabled() => {
+            Action::AutoMode("safe")
+        }
         K::Up => {
             s.selected = s.selected.saturating_sub(1);
             Action::None
@@ -142,14 +213,33 @@ pub fn key(s: &mut State, model: &str, code: K) -> Action {
             Action::None
         }
         K::Left if row == Row::Theme => cycle(-1),
+        K::Left | K::Right | K::Char(' ') if row == Row::Research => {
+            Action::Research(code != K::Left)
+        }
         K::Right if row == Row::Theme => cycle(1),
+        K::Char(' ') if row == Row::Lockdown => {
+            s.lock_confirm = Some(!twyn::lockdown::enabled());
+            Action::None
+        }
         K::Left | K::Right | K::Char(' ') if row == Row::AutoUpdate => Action::AutoUpdate,
         K::Enter => match row {
+            Row::Research => Action::Research(true),
+            Row::Lockdown => {
+                s.lock_confirm = Some(!twyn::lockdown::enabled());
+                Action::None
+            }
             Row::Name => {
                 s.renaming = Some(persona::name(model).unwrap_or_default());
                 Action::None
             }
             Row::Model => Action::Models,
+            Row::AutoMode if crate::tools::permission_mode() == "unsafe" => {
+                Action::AutoMode("safe")
+            }
+            Row::AutoMode => {
+                s.auto_check = Some(false);
+                Action::None
+            }
             Row::Theme => cycle(1),
             Row::Me => Action::Me,
             Row::WhatsNew => {
@@ -176,6 +266,15 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
         return;
     }
     let col = centered(area, 64);
+    if let Some(on) = s.lock_confirm {
+        let message = if on {
+            "Turn on Lockdown?\n\nLocal models and the Worldpapers HUD stay available. Cloud models, network servers, web search, updates, file and shell tools and routines will pause. Only use local servers you trust to stay offline."
+        } else {
+            "Turn off Lockdown?\n\nTwyn can connect to the network again. Saved tools, routines and automatic update preferences will resume."
+        };
+        f.render_widget(Paragraph::new(format!("{message}\n\nThis applies to both apps and stops current work.\n\nY confirm · Esc cancel")).wrap(Wrap { trim: true }).fg(th().text), col);
+        return;
+    }
     let model_label = models::catalog()
         .into_iter()
         .find(|m| m.id == app.model)
@@ -183,12 +282,31 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
     let name = persona::name(&app.model).unwrap_or_else(|| "Twyn".into());
     let value = |row: Row| -> String {
         match row {
+            Row::Lockdown if app.locked => "on · local models only".into(),
+            Row::Lockdown => "off · Enter to go offline".into(),
+            Row::Research | Row::AutoMode | Row::AutoUpdate | Row::Update | Row::Feedback
+                if app.locked =>
+            {
+                "paused in Lockdown".into()
+            }
             Row::Name => match &s.renaming {
                 Some(typed) => format!("{typed}▍"),
                 None => name.clone(),
             },
             Row::Model => model_label.clone(),
+            Row::AutoMode => match crate::tools::permission_mode() {
+                "unsafe" => "Unsafe · Enter for Safe",
+                "auto" => "Auto · Enter for Unsafe, S for Safe",
+                _ => "Safe · Enter for Auto",
+            }
+            .into(),
             Row::Theme => format!("‹ {} ›", ui::theme_name()),
+            Row::Research => match twyn::research::current() {
+                twyn::research::Depth::Quick => "‹ Quick › · search results",
+                twyn::research::Depth::Standard => "‹ Standard › · up to 2 pages",
+                twyn::research::Depth::Deep => "‹ Deep › · up to 20 searches, 30 auto reads",
+            }
+            .into(),
             Row::Me => "your name, interests, what your twyns know".into(),
             Row::WhatsNew => format!("version {} · release notes", changelog::VERSION),
             Row::AutoUpdate => {
@@ -205,9 +323,12 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
         }
     };
     let label = |row: Row| match row {
+        Row::Lockdown => "Lockdown",
         Row::Name => "Your twyn's name",
         Row::Model => "Model",
+        Row::AutoMode => "Permissions",
         Row::Theme => "Theme",
+        Row::Research => "Web research",
         Row::Me => "Me",
         Row::WhatsNew => "What's new",
         Row::AutoUpdate => "Check automatically",
@@ -235,7 +356,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
             (true, _) => th().accent,
             _ => th().text,
         };
-        let left = format!("{}{:<20}", if on { "› " } else { "  " }, label(*row));
+        let left = format!("{}{:<22}", if on { "› " } else { "  " }, label(*row));
         let room = (col.width as usize).saturating_sub(left.len() + 2);
         lines.push(Line::from(vec![
             left.fg(tc).bold(),
@@ -258,11 +379,29 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
     } else {
         match ROWS[s.selected.min(ROWS.len() - 1)] {
             Row::Theme => "↑↓ choose · ←→ change theme · Esc home",
+            Row::Research => "↑↓ choose · ←→ research depth · Esc home",
             Row::AutoUpdate => "↑↓ choose · Enter turn on or off · Esc home",
             _ => "↑↓ choose · Enter open · Esc home",
         }
     };
     hint_line(f, area, hint);
+    if let Some(checked) = s.auto_check {
+        let mark = if checked { "x" } else { " " };
+        let warning = crate::tools::auto_warning(&app.model);
+        let label = if crate::tools::auto() {
+            "Unsafe: allow permanent single-file deletion on Unix"
+        } else {
+            "Auto: allow common commands and file writes"
+        };
+        let text = format!(
+            "{label}?\n{warning}\n\n[{mark}] I accept the risk of data loss.\n\nSpace check · Enter turn on · Esc cancel"
+        );
+        f.render_widget(Clear, col);
+        f.render_widget(
+            Paragraph::new(text).wrap(Wrap { trim: true }).fg(th().bad),
+            col,
+        );
+    }
     if let Some(typed) = &s.confirm {
         confirm_card(f, area, typed);
     }
@@ -318,6 +457,12 @@ fn draw_whats_new(f: &mut Frame, area: Rect, s: &State, offset: u16) {
             "◈ ".fg(th().accent).bold(),
             "What's new".fg(th().text).bold(),
             format!("  ·  version {}", changelog::VERSION).fg(th().dim),
+            if twyn::tour::SCENES.is_empty() {
+                ""
+            } else {
+                "  ·  r replay tour"
+            }
+            .fg(th().accent),
         ])),
         head,
     );

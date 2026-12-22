@@ -35,7 +35,7 @@
     "createUpdaterArtifacts": true,
     "category": "Productivity",
     "shortDescription": "A local AI assistant that runs on the hardware you have",
-    "longDescription": "Twyn picks an AI model that fits your computer, downloads it and runs it on your own machine. It can check your computer, work with your files and search the web, asking before it changes anything.",
+    "longDescription": "Twyn helps you choose a model that fits your computer. It can check your system, work with files and search the web. By default, it asks before running commands or writing files.",
     "copyright": "Copyright (c) 2026 Twyn contributors",
     "licenseFile": "../LICENSE",
     "icon": [

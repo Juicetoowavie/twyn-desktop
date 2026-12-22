@@ -1,0 +1,68 @@
+/* Shared desktop surfaces and the short edge light from the active history row. */
+:root {
+  --control:9px; --surface:14px; --radius:var(--surface); --edge:#edfaff;
+  --rim:inset 0 1px 0 #ffffff30,inset 1px 0 0 #ffffff0b,inset 0 -1px 0 #ffffff16,
+    inset 0 0 9px #ffffff06,0 3px 8px #0003;
+}
+body :is(.side,.composer.glass,.card.glass,.model-row,.msg.user,.power,.toast,dialog.choice) {
+  background:rgba(192,213,232,.047);border:1px solid #ffffff12;
+  box-shadow:var(--rim);backdrop-filter:blur(16px) saturate(145%);
+}
+body :is(button,input:not([type=range]),select,textarea,#name-input,.icon,.switch,.send,.new-chat,.row-set select) {
+  border-radius:var(--control);
+}
+body :is(.chat-item,.model-row,.power,.composer,.toast,.card,.card-choice,.ask-label,.msg.user,.changelog,.history-search,dialog.choice) {
+  border-radius:var(--surface);
+}
+body .switch::after { border-radius:6px }
+body .switch[aria-checked=true]::after { background:var(--edge);box-shadow:0 0 10px #9fe0ff55 }
+body :is(.settings-nav button,.chat-item,.side-links .nav,.power,.model-row) { position:relative }
+body .side-links .nav { padding:5px 12px }
+body .side-links {gap:5px}
+body :is(.settings-nav button[aria-pressed=true],.chat-item.on,.side-links .nav.on,.power.on,.model-row.current) {
+  background:#ffffff0e;backdrop-filter:blur(8px);
+  border-color:transparent;color:#fff;text-shadow:0 0 12px #ffffff50
+}
+body :is(.settings-nav button[aria-pressed=true],.chat-item.on,.side-links .nav.on,.power.on,.model-row.current)::before {
+  content:"";position:absolute;left:0;top:24%;bottom:24%;width:2px;border-radius:1px;
+  background:var(--edge);box-shadow:0 0 8px #8ddfff,0 0 18px #89dfff66
+}
+body :is(.new-chat,button.primary,.send,.row-set button:not(.link,.danger,.switch),.row-set select) {
+  background:#ffffff09;border:1px solid #ffffff14;backdrop-filter:blur(10px) saturate(150%);
+  color:#f4f8fa;box-shadow:var(--rim);font-weight:450
+}
+body :is(.new-chat,button.primary,.send,.row-set button:not(.link,.danger,.switch)):hover:not(:disabled) {
+  background:#ffffff14;border-color:#ffffff30;box-shadow:var(--rim),inset 0 1px #ffffff40
+}
+body .icon svg {stroke-width:1.5;stroke-linejoin:round;stroke-linecap:round}
+body .composer.glass:focus-within {border-color:#cfeaff38;box-shadow:var(--rim),inset 0 -1px #d6efff38}
+body .status.ready {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+body:has(.status.ready) #page-chat .twyn-glass {filter:drop-shadow(0 0 10px #8edfff85)}
+body:has(.status.ready) .brand .mark {color:var(--edge);text-shadow:0 0 12px #8edfff}
+body.lite :is(button,select,.side,.glass,.model-row,.msg.user,.power,.toast,dialog.choice,.chat-item) {
+  backdrop-filter:none; -webkit-backdrop-filter:none;
+}
+body.lite :is(.side,.glass,#debug,dialog.choice) {background:#101216f5}
+#message::placeholder,.history-search input::placeholder {color:#afb9c4;opacity:1}
+/* WebKit's native menu controls override the shared corner radius on macOS. */
+body #app select {
+  -webkit-appearance:none; appearance:none; padding-right:22px;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23b1bfce' stroke-width='1.4'/%3E%3C/svg%3E");
+  background-position:right 6px center; background-repeat:no-repeat;
+}
+.chat-pin {align-self:center;color:var(--edge);display:flex;flex:none}
+.chat-pin svg {width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
+body button.pin-menu {position:fixed;z-index:30;font-size:var(--s);background:#161a20;box-shadow:var(--rim),0 6px 22px #0009}
+body button.pin-menu:hover {background:#242b34}
+/* Fade inside the scrollport; leave the final line above the fade at rest. */
+.messages {
+  --fade:min(38px,6vh);
+  padding-bottom:calc(var(--fade) + 8px);scroll-padding-bottom:calc(var(--fade) + 8px);
+  -webkit-mask-image:linear-gradient(#000 calc(100% - var(--fade)),transparent);
+  mask-image:linear-gradient(#000 calc(100% - var(--fade)),transparent);
+}
+.activity.sources-only .activity-lines {font:inherit;display:grid;gap:6px}
+.activity.sources-only .activity-lines a {cursor:pointer;color:var(--ice);text-decoration:none}
+.activity.sources-only .activity-lines a:hover {text-decoration:underline}
+.activity.no-links summary {cursor:default}
+.activity.no-links summary::after {display:none}

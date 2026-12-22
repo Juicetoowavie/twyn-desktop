@@ -8,7 +8,7 @@ use twyn::routines::{self, Proposal, Ticker};
 #[derive(Default)]
 pub struct Panel {
     pub open: bool,
-    pub pending: Option<(Proposal, tokio::sync::oneshot::Sender<bool>)>,
+    pub pending: Option<(Proposal, routines::Reply)>,
     selected: usize,
     ids: Vec<i64>,
     pub lines: String,
@@ -59,11 +59,11 @@ impl Panel {
         if self.pending.is_some() {
             if matches!(k, K::Esc | K::Char('y')) {
                 let (p, reply) = self.pending.take().unwrap();
-                let ok = routines::decide(db, &p, k != K::Esc).unwrap_or_else(|e| {
-                    self.alert = e.to_string();
-                    false
-                });
-                let _ = reply.send(ok);
+                self.alert = match routines::decide(db, &p, k != K::Esc, reply) {
+                    Ok(true) => "Routine saved".into(),
+                    Ok(false) => "Routine declined".into(),
+                    Err(e) => e.to_string(),
+                };
             }
             return Ok(());
         }

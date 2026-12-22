@@ -18,7 +18,7 @@ pub struct Found {
     pub app: &'static str,
     /// Size on disk when the server reports it.
     pub bytes: u64,
-    /// Whether the server is on this computer, rather than somewhere on the network.
+    /// Only loopback qualifies, even for an address assigned to this machine.
     pub local: bool,
     /// How many tokens it holds at once, when the server says; a safe default otherwise.
     pub context: u32,
@@ -28,26 +28,194 @@ pub struct Found {
     pub on_gpu: bool,
 }
 
-/// Whether a server address belongs to this computer: only one of its own addresses can be
-/// claimed for a local socket. (A Tailscale address of this machine counts; another's doesn't.)
-fn is_local(url: &str) -> bool {
-    let host = url
-        .split("://")
-        .last()
-        .unwrap_or(url)
-        .rsplit_once(':')
-        .map_or(url, |(h, _)| h)
-        .trim_matches(['[', ']']);
-    host == "localhost"
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback() || std::net::UdpSocket::bind((ip, 0)).is_ok())
+// Only bare HTTP(S) origins. Use the HTTP client's parser for classification and display.
+fn origin(raw: &str) -> Option<String> {
+    let url = reqwest::Url::parse(raw).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then(|| url.origin().ascii_serialization())
+}
+
+fn is_local(raw: &str) -> bool {
+    origin(raw)
+        .and_then(|s| reqwest::Url::parse(&s).ok())
+        .is_some_and(|url| {
+            let host = url.host_str().unwrap_or_default();
+            host == "localhost"
+                || host
+                    .trim_matches(['[', ']'])
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        })
+}
+
+pub const DISCLOSURE: &str = "Allow discovery and model requests to this network address until Twyn closes? It may receive chat history, summaries, your Me profile and saved facts, personality, system details, tool definitions, arguments and results (including file contents), and routine reports and measurements, even in the background. HTTP is unencrypted. The server may store or forward data.";
+
+// Discovery history is never authorization. Only explicit choices in this process count.
+static NETWORK: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static APPROVED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub fn pending() -> Vec<String> {
+    if crate::lockdown::enabled() {
+        return vec![];
+    }
+    let addresses = NETWORK.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    addresses.into_iter().filter(|s| !allowed(s)).collect()
+}
+
+pub fn approve(url: &str) -> anyhow::Result<()> {
+    crate::lockdown::require_online()?;
+    let addresses = NETWORK.lock().unwrap_or_else(|e| e.into_inner());
+    anyhow::ensure!(
+        addresses.iter().any(|s| s == url),
+        "Review this address again in Models."
+    );
+    let mut approved = APPROVED.lock().unwrap_or_else(|e| e.into_inner());
+    if !approved.iter().any(|s| s == url) {
+        approved.push(url.into());
+    }
+    Ok(())
+}
+
+pub(crate) fn forget() {
+    NETWORK.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    APPROVED.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    FOUND.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    remember(vec![]);
+}
+
+pub(crate) fn allowed(url: &str) -> bool {
+    is_local(url)
+        || (!crate::lockdown::enabled() && APPROVED.lock().is_ok_and(|a| approved_origin(url, &a)))
+}
+
+/// Only for model requests made with the proxy-free, no-redirect client.
+pub(crate) async fn model_io<F: Future>(url: &str, work: F) -> anyhow::Result<F::Output> {
+    if is_local(url) {
+        Ok(work.await)
+    } else {
+        require_allowed(url)?;
+        crate::lockdown::online(work).await
+    }
+}
+
+pub(crate) fn local_model_name(name: &str) -> bool {
+    let name = name.trim().to_ascii_lowercase();
+    !name.is_empty() && !name.contains("cloud") && !name.contains("://")
+}
+
+fn remote_model(m: &Value) -> bool {
+    [
+        "remote_host",
+        "remote_model",
+        "remote",
+        "cloud",
+        "is_remote",
+        "is_cloud",
+    ]
+    .iter()
+    .any(|key| {
+        let value = &m[key];
+        !value.is_null() && value != false && value != ""
+    }) || ["type", "source", "provider", "owned_by"]
+        .iter()
+        .any(|key| {
+            m[key].as_str().is_some_and(|s| {
+                matches!(
+                    s.to_ascii_lowercase().as_str(),
+                    "cloud" | "remote" | "ollama.com" | "ollama-cloud"
+                )
+            })
+        })
+}
+
+#[derive(Debug)]
+pub struct LocalModelUnavailable;
+
+impl std::fmt::Display for LocalModelUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Lockdown couldn't verify this model is running locally. Load a local model to continue.")
+    }
+}
+
+impl std::error::Error for LocalModelUnavailable {}
+
+/// Recheck the selected model before sharing chat content. A local port alone
+/// isn't evidence of a loaded model, and a server can change after discovery.
+pub(crate) async fn verify_offline(url: &str, name: &str) -> anyhow::Result<()> {
+    let found = found()
+        .into_iter()
+        .find(|f| f.url == url && f.api_model == name && f.local && f.loaded);
+    if let Some(f) = found
+        && confirm_local(url, &f.id, f.app).await.is_some()
+    {
+        return Ok(());
+    }
+    Err(LocalModelUnavailable.into())
+}
+
+fn approved_origin(url: &str, approvals: &[String]) -> bool {
+    origin(url).as_deref() == Some(url) && approvals.iter().any(|s| s == url)
+}
+
+#[test]
+fn approval_is_bound_to_exact_origin() {
+    let approved = ["https://example.org:5000".to_owned()];
+    assert!(approved_origin("https://example.org:5000", &approved));
+    assert!(!approved_origin("https://example.org:5000", &[]));
+    for other in [
+        "http://example.org:5000",
+        "https://example.org:5001",
+        "https://example.org.evil:5000",
+        "https://example.org:5000/v1",
+    ] {
+        assert!(!approved_origin(other, &approved));
+    }
+}
+
+pub(crate) fn require_allowed(url: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        allowed(url),
+        "Review the network server in Models before using it."
+    );
+    Ok(())
+}
+
+/// The terminal's TabbyAPI status request follows the same rules as discovery.
+pub async fn parameters(url: &str, id: &str) -> Option<Value> {
+    require_allowed(url).ok()?;
+    let v: Value = crate::local::direct_client()
+        .ok()?
+        .get(format!("{url}/v1/model"))
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    (v["id"] == id).then(|| v["parameters"].clone())
 }
 
 #[test]
 fn local_addresses() {
     assert!(is_local("http://127.0.0.1:5000"));
     assert!(is_local("http://localhost:11434"));
+    assert!(is_local("http://[::1]:5000"));
+    assert!(!is_local("http://0.0.0.0:5000"));
+    assert!(!is_local("http://100.64.0.1:5000"));
+    assert!(!allowed("http://localhost@example.org:5000"));
+    assert!(!allowed("http://localhost.example.org"));
+    assert!(!allowed("http://127.0.0.1/path"));
+    assert!(!allowed("file://localhost"));
+    assert!(!allowed("https://203.0.113.9:5000"));
     assert!(!is_local("http://203.0.113.9:5000"));
 }
 
@@ -70,8 +238,221 @@ pub fn known_for(app: &str) -> Vec<String> {
         .unwrap_or_else(|e| e.into_inner())
         .iter()
         .filter(|(_, a)| a == app)
-        .map(|(url, _)| url.clone())
+        .filter_map(|(url, _)| origin(url))
+        .filter(|url| allowed(url))
         .collect()
+}
+
+pub fn saved_for_review(app: &str) -> Option<String> {
+    if crate::lockdown::enabled() {
+        return None;
+    }
+    KNOWN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(_, a)| a == app)
+        .filter_map(|(url, _)| origin(url))
+        .find(|s| !allowed(s))
+}
+
+// A server saved under a LAN or shared address may also listen on loopback.
+// Preserve the port, never the network host. Don't reinterpret HTTPS, public
+// servers, hostnames or privileged ports as local plaintext services.
+fn local_alternative(saved: &str) -> Option<String> {
+    let url = reqwest::Url::parse(&origin(saved)?).ok()?;
+    let port = url.port()?;
+    if url.scheme() != "http" || port < 1024 {
+        return None;
+    }
+    let host = url.host_str()?.trim_matches(['[', ']']);
+    let local = match host.parse::<std::net::IpAddr>().ok()? {
+        std::net::IpAddr::V4(ip)
+            if ip.is_private()
+                || ip.is_unspecified()
+                || matches!(ip.octets(), [100, 64..=127, _, _]) =>
+        {
+            "127.0.0.1"
+        }
+        std::net::IpAddr::V6(ip) if ip.is_unique_local() || ip.is_unspecified() => "[::1]",
+        _ => return None,
+    };
+    Some(format!("http://{local}:{port}"))
+}
+
+/// Only try the saved app's port for the selected model. Require both the model
+/// list and the app-specific status endpoint to identify it before using it.
+pub(crate) async fn reconnect_local(id: &str) -> Option<Found> {
+    if std::env::var_os("TWYN_OLLAMA_ONLY").is_some() {
+        return None;
+    }
+    let app = app_of(id)?;
+    let saved = saved_for_review(app).and_then(|s| local_alternative(&s));
+    let mut candidates = saved.into_iter().collect::<Vec<_>>();
+    // TabbyAPI installations with a wake proxy on 5000 often use 5001
+    // for the actual model. Only check it for a selected TabbyAPI model.
+    if app == "TabbyAPI" && !candidates.iter().any(|s| s == "http://127.0.0.1:5001") {
+        candidates.push("http://127.0.0.1:5001".into());
+    }
+    for url in candidates {
+        if let Some(found) = confirm_local(&url, id, app).await {
+            return cache_local(found);
+        }
+    }
+    None
+}
+
+fn cache_local(found: Found) -> Option<Found> {
+    if !found.local || !found.loaded {
+        return None;
+    }
+    let mut models = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+    models.retain(|f| f.id != found.id);
+    models.push(found.clone());
+    Some(found)
+}
+
+/// Explicit, user-entered port. Never accept a hostname, URL, or redirect.
+pub async fn check_local_port(id: &str, port: u16) -> anyhow::Result<Found> {
+    anyhow::ensure!(
+        port >= 1024 && std::env::var_os("TWYN_OLLAMA_ONLY").is_none(),
+        "Choose a local model port from 1024 to 65535."
+    );
+    let app = app_of(id).ok_or_else(|| anyhow::anyhow!("Select a server model first."))?;
+    let url = format!("http://127.0.0.1:{port}");
+    confirm_local(&url, id, app).await.and_then(cache_local)
+        .ok_or_else(|| anyhow::anyhow!("Couldn't verify the selected model on port {port}. Check that {app} is running with that model loaded."))
+}
+
+#[derive(Debug)]
+pub struct ReviewServer(pub &'static str, pub String);
+
+impl std::fmt::Display for ReviewServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "I couldn’t find the selected model locally. If {} is your {} server, review it in Models to allow it for this session. Otherwise start the local server and try again.",
+            self.1, self.0
+        )
+    }
+}
+
+impl std::error::Error for ReviewServer {}
+
+async fn confirm_local(url: &str, id: &str, app: &'static str) -> Option<Found> {
+    if !is_local(url) || app_of(id) != Some(app) {
+        return None;
+    }
+    let name = id.split_once(':')?.1;
+    let http = crate::local::direct_client().ok()?;
+    model_io(url, async {
+        let v: Value = http
+            .get(format!("{url}/v1/models"))
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?
+            .json()
+            .await
+            .ok()?;
+        let model = v["data"].as_array()?.iter().find(|m| m["id"] == name)?;
+        let loaded = running(&http, url, app).await;
+        let found = listed_model(url, app, model, &loaded)?;
+        (found.loaded && found.id == id).then_some(found)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[test]
+fn local_recovery_preserves_only_private_http_ports() {
+    for host in ["192.168.1.4", "10.1.2.3", "100.88.1.2", "0.0.0.0"] {
+        assert_eq!(
+            local_alternative(&format!("http://{host}:5001")).as_deref(),
+            Some("http://127.0.0.1:5001")
+        );
+    }
+    assert_eq!(
+        local_alternative("http://[fd00::1]:8123").as_deref(),
+        Some("http://[::1]:8123")
+    );
+    for address in [
+        "https://10.0.0.1:5001",
+        "http://example.org:5001",
+        "http://203.0.113.42:5001",
+        "http://10.0.0.1:22",
+        "http://10.0.0.1:5001/path",
+        "http://user@10.0.0.1:5001",
+    ] {
+        assert!(local_alternative(address).is_none(), "{address}");
+    }
+}
+
+#[tokio::test]
+async fn local_recovery_requires_matching_model_and_provider_status() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = vec![];
+            while !request.ends_with(b"\r\n\r\n") {
+                assert_ne!(stream.read_buf(&mut request).await.unwrap(), 0);
+            }
+            let body = match String::from_utf8(request)
+                .unwrap()
+                .split_whitespace()
+                .take(2)
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
+                ["GET", "/v1/models"] => {
+                    r#"{"data":[{"id":"custom","context_length":16384},{"id":"other"},{"id":"hosted"},{"id":"alias","cloud":true}]}"#
+                }
+                ["GET", "/v1/model"] => r#"{"id":"custom"}"#,
+                ["GET", "/api/ps"] => {
+                    r#"{"models":[{"name":"custom"},{"name":"hosted","remote_host":"https://example.invalid"},{"name":"alias"}]}"#
+                }
+                ["GET", "/api/v0/models"] => r#"{"data":[{"id":"custom","state":"loaded"}]}"#,
+                _ => panic!("Unexpected recovery request"),
+            };
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+    });
+    for prefix in ["tabbyapi", "ollama", "lmstudio"] {
+        let id = format!("{prefix}:custom");
+        let app = app_of(&id).unwrap();
+        let found = confirm_local(&url, &id, app).await.unwrap();
+        assert!(found.local && found.loaded);
+        assert_eq!(found.context, 16384);
+        assert!(
+            confirm_local(&url, &format!("{prefix}:other"), app)
+                .await
+                .is_none()
+        );
+        assert!(
+            confirm_local(&url, &format!("{prefix}:absent"), app)
+                .await
+                .is_none()
+        );
+    }
+    for id in ["ollama:hosted", "ollama:alias"] {
+        assert!(confirm_local(&url, id, "Ollama").await.is_none());
+    }
+    server.abort();
 }
 
 /// The app behind a served model's id ("tabbyapi:…" → TabbyAPI), if it is one.
@@ -96,32 +477,54 @@ impl std::error::Error for Asleep {}
 
 /// Whether the model server at `url` answers right now (a waker holding the request while
 /// it starts the model doesn't count). Quick: gives up within a second.
-pub async fn answers(http: &Client, url: &str) -> bool {
-    http.get(format!("{url}/v1/models"))
-        .timeout(Duration::from_millis(1000))
-        .send()
-        .await
-        .is_ok_and(|r| r.status().is_success())
+pub async fn answers(_http: &Client, url: &str) -> bool {
+    if !allowed(url) {
+        return false;
+    }
+    let Ok(http) = crate::local::direct_client() else {
+        return false;
+    };
+    model_io(
+        url,
+        http.get(format!("{url}/v1/models"))
+            .timeout(Duration::from_millis(1000))
+            .send(),
+    )
+    .await
+    .is_ok_and(|reply| reply.is_ok_and(|r| r.status().is_success()))
 }
 
 /// Whether something accepts connections at `url` right now (a server, or a waker that
 /// will start one). Quick: gives up within 1.5 s.
 pub async fn knock(url: &str) -> bool {
+    if !allowed(url) {
+        return false;
+    }
     let Some(addr) = url.split("://").nth(1).map(|a| a.trim_end_matches('/')) else {
         return false;
     };
+    let addr = addr
+        .strip_prefix("localhost:")
+        .map_or_else(|| addr.to_owned(), |port| format!("127.0.0.1:{port}"));
     matches!(
-        tokio::time::timeout(
-            Duration::from_millis(1500),
-            tokio::net::TcpStream::connect(addr)
+        model_io(
+            url,
+            tokio::time::timeout(
+                Duration::from_millis(1500),
+                tokio::net::TcpStream::connect(addr)
+            )
         )
         .await,
-        Ok(Ok(_))
+        Ok(Ok(Ok(_)))
     )
 }
 
 pub fn found() -> Vec<Found> {
-    FOUND.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    let mut models = FOUND.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if crate::lockdown::enabled() {
+        models.retain(|f| f.local && f.loaded && local_model_name(&f.api_model));
+    }
+    models
 }
 
 pub fn get(id: &str) -> Option<Found> {
@@ -130,6 +533,16 @@ pub fn get(id: &str) -> Option<Found> {
 
 /// Where to look: the usual local addresses, plus TabbyAPI's own config if it has one.
 fn candidates() -> Vec<(String, &'static str)> {
+    // Allow scripts to restrict discovery to a single loopback Ollama server.
+    if std::env::var_os("TWYN_OLLAMA_ONLY").is_some() {
+        return std::env::var("OLLAMA_HOST")
+            .ok()
+            .and_then(|host| origin(&format!("http://{host}")))
+            .filter(|url| is_local(url))
+            .map(|url| (url, "Ollama"))
+            .into_iter()
+            .collect();
+    }
     // Addresses that worked before come first, so a model keeps the address it was set up with.
     let mut out: Vec<(String, &'static str)> = KNOWN
         .lock()
@@ -149,7 +562,11 @@ fn candidates() -> Vec<(String, &'static str)> {
     ]);
     // The same apps on this computer's other addresses (a server or a waker in front of one
     // may listen only on, say, a Tailscale address).
-    for ip in if_addrs::get_if_addrs().unwrap_or_default() {
+    for ip in (!crate::lockdown::enabled())
+        .then(if_addrs::get_if_addrs)
+        .and_then(Result::ok)
+        .unwrap_or_default()
+    {
         if ip.is_loopback() || !ip.ip().is_ipv4() {
             continue;
         }
@@ -161,8 +578,12 @@ fn candidates() -> Vec<(String, &'static str)> {
         ]);
     }
     if let Ok(host) = std::env::var("OLLAMA_HOST") {
-        let host = host.trim_start_matches("http://").trim_end_matches('/');
-        out.push((format!("http://{host}"), "Ollama"));
+        let url = if host.contains("://") {
+            host
+        } else {
+            format!("http://{host}")
+        };
+        out.push((url, "Ollama"));
     }
     // TabbyAPI may listen on another address (for example a Tailscale IP).
     let config = dirs::home_dir()
@@ -184,69 +605,95 @@ fn candidates() -> Vec<(String, &'static str)> {
         }
     }
     let mut seen = std::collections::HashSet::new();
-    out.retain(|(url, _)| seen.insert(url.clone()));
-    out
+    out.into_iter()
+        .filter_map(|(url, app)| Some((origin(&url)?, app)))
+        .filter(|(url, _)| seen.insert(url.clone()))
+        .collect()
 }
 
 /// Look for running servers and the chat models they offer. Quick: each check gives up
-/// within a second. Models that run in someone else's cloud are skipped, since Twyn keeps
-/// conversations on this computer.
-pub async fn detect(http: &Client) -> Vec<Found> {
+/// within a second. Only loopback and explicitly approved origins are probed.
+pub async fn detect(_http: &Client) -> Vec<Found> {
     // All checks run at once; each gives up within a second.
-    let checks: Vec<_> = candidates()
+    let Ok(http) = crate::local::direct_client() else {
+        return vec![];
+    };
+    let all = candidates();
+    *NETWORK.lock().unwrap_or_else(|e| e.into_inner()) = all
+        .iter()
+        .filter(|(url, _)| !is_local(url))
+        .map(|(url, _)| url.clone())
+        .collect();
+    let checks: Vec<_> = all
         .into_iter()
+        .filter(|(url, _)| allowed(url))
         .map(|(url, app)| {
             let http = http.clone();
             tokio::spawn(async move {
-                let reply = http
-                    .get(format!("{url}/v1/models"))
-                    .timeout(Duration::from_millis(900))
-                    .send()
-                    .await
-                    .ok()?;
-                let v: Value = reply.error_for_status().ok()?.json().await.ok()?;
-                let running = running(&http, &url, app).await;
-                Some((url, app, v, running))
+                model_io(&url.clone(), async move {
+                    let reply = http
+                        .get(format!("{url}/v1/models"))
+                        .timeout(Duration::from_millis(900))
+                        .send()
+                        .await
+                        .ok()?;
+                    let v: Value = reply.error_for_status().ok()?.json().await.ok()?;
+                    let running = running(&http, &url, app).await;
+                    Some((url, app, v, running))
+                })
+                .await
             })
         })
         .collect();
     let mut replies = vec![];
     for c in checks {
-        replies.push(c.await.ok().flatten());
+        replies.push(c.await.ok().and_then(Result::ok).flatten());
     }
     let mut out = vec![];
     for (url, app, v, running) in replies.into_iter().flatten() {
         for m in v["data"].as_array().into_iter().flatten() {
-            let Some(name) = m["id"].as_str() else {
+            let Some(model) = listed_model(&url, app, m, &running) else {
                 continue;
             };
-            let low = name.to_lowercase();
-            if low.contains("embed") || low.contains("cloud") || low.contains("rerank") {
-                continue;
+            if !out.iter().any(|f: &Found| f.id == model.id) {
+                out.push(model);
             }
-            let id = format!("{}:{name}", app.to_lowercase().replace(' ', ""));
-            if out.iter().any(|f: &Found| f.id == id) {
-                continue;
-            }
-            out.push(Found {
-                id,
-                api_model: name.to_string(),
-                url: url.clone(),
-                app,
-                bytes: m["meta"]["size"].as_u64().unwrap_or(0),
-                local: is_local(&url),
-                context: ["max_model_len", "context_length"]
-                    .iter()
-                    .find_map(|k| m[k].as_u64())
-                    .or(m["meta"]["n_ctx"].as_u64())
-                    .map_or(4_096, |c| c.min(u32::MAX as u64) as u32),
-                loaded: running.iter().any(|(n, _)| n == name),
-                on_gpu: running.iter().any(|(n, gpu)| n == name && *gpu),
-            });
         }
+    }
+    if crate::lockdown::enabled() {
+        out.retain(|f| f.local && f.loaded);
     }
     *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = out.clone();
     out
+}
+
+fn listed_model(
+    url: &str,
+    app: &'static str,
+    m: &Value,
+    running: &[(String, bool)],
+) -> Option<Found> {
+    let name = m["id"].as_str()?;
+    let low = name.to_lowercase();
+    if !local_model_name(name) || remote_model(m) || low.contains("embed") || low.contains("rerank")
+    {
+        return None;
+    }
+    Some(Found {
+        id: format!("{}:{name}", app.to_lowercase().replace(' ', "")),
+        api_model: name.to_string(),
+        url: url.to_string(),
+        app,
+        bytes: m["meta"]["size"].as_u64().unwrap_or(0),
+        local: is_local(url),
+        context: ["max_model_len", "context_length"]
+            .iter()
+            .find_map(|k| m[k].as_u64())
+            .or(m["meta"]["n_ctx"].as_u64())
+            .map_or(4_096, |c| c.min(u32::MAX as u64) as u32),
+        loaded: running.iter().any(|(n, _)| n == name),
+        on_gpu: running.iter().any(|(n, gpu)| n == name && *gpu),
+    })
 }
 
 /// The model the user already runs that Twyn should suggest first: the biggest one, which
@@ -260,6 +707,9 @@ pub fn best() -> Option<Found> {
 /// The models a server has loaded right now, and whether each sits entirely on the graphics
 /// card. Each app reports it its own way; an app that can't say reports nothing loaded.
 async fn running(http: &Client, url: &str, app: &str) -> Vec<(String, bool)> {
+    if !allowed(url) {
+        return vec![];
+    }
     let get = |path: &str| {
         http.get(format!("{url}{path}"))
             .timeout(Duration::from_millis(900))
@@ -283,7 +733,11 @@ async fn running(http: &Client, url: &str, app: &str) -> Vec<(String, bool)> {
 }
 
 fn running_from(app: &str, v: &Value) -> Vec<(String, bool)> {
-    let name = |m: &Value, k: &str| m[k].as_str().map(String::from);
+    let name = |m: &Value, k: &str| {
+        m[k].as_str()
+            .filter(|n| local_model_name(n) && !remote_model(m))
+            .map(String::from)
+    };
     match app {
         // TabbyAPI runs ExLlama models, which live on the graphics card.
         "TabbyAPI" => name(v, "id").map(|id| (id, true)).into_iter().collect(),
@@ -342,16 +796,13 @@ pub fn as_choice(f: &Found) -> CatalogModel {
         title: "The Resident".into(),
         blurb: if f.local {
             format!(
-                "Already running on this computer through {}. Ready right now with no download, \
-                 at the speed you tuned it for, and shared with your other apps instead of loaded twice.",
-                f.app
+                "{} via loopback ({}). This app receives chat, profile, tool and routine data and may forward it.",
+                f.app, f.url
             )
         } else {
             format!(
-                "Served by {} on another computer ({}). Ready with no download, but your messages \
-                 and Me page travel over your network to it.",
-                f.app,
-                f.url.split("://").last().unwrap_or(&f.url)
+                "{} via network ({}). Chat, profile, tool and routine data may be sent here.",
+                f.app, f.url
             )
         },
         shape: "icosahedron".into(),

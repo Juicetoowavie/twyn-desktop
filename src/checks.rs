@@ -87,7 +87,7 @@ pub async fn run(http: &Client, at: &Endpoint, case: &Case) -> (bool, String, Ve
         match u {
             Update::Ask { label, reply, .. } => {
                 first_tool.get_or_insert(label);
-                let _ = reply.send(None);
+                let _ = reply.send(false);
             }
             Update::Step(s) if s.starts_with('›') => {
                 first_tool.get_or_insert(s);

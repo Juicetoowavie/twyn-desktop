@@ -54,7 +54,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "write_file",
-        desc: "Create or overwrite a text file.",
+        desc: "Create or replace a text file in one call. Supply the entire final text; this never appends.",
         params: &[
             ("path", "File path, ~ allowed"),
             ("content", "Full file text"),
@@ -69,7 +69,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "remember",
-        desc: "Save something the user told you about themselves (name, interests, preferences) to their private profile on this computer.",
+        desc: "Save a lasting fact the user explicitly shared in this message (name, interests, preferences) to their private profile. Never save greetings, acknowledgments, questions or small talk.",
         params: &[(
             "fact",
             "One short fact, like \"name: Sam\" or \"about me: loves hiking\" or \"has a dog named Rex\"",
@@ -91,6 +91,7 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 pub fn specs() -> Value {
     TOOLS
         .iter()
+        .filter(|t| crate::abilities::enabled(t.name))
         .map(|t| spec(t.name, t.desc, t.params))
         .collect()
 }
@@ -99,9 +100,16 @@ pub fn is_tool(name: &str) -> bool {
     TOOLS.iter().any(|t| t.name == name)
 }
 
-/// Whether to ask the user first. Some tools always ask; reading also asks for private places
-/// (hidden folders, keys, app data); and once a task has read the user's files, anything that
-/// sends data to the internet asks too, so nothing read can leave without them seeing it.
+mod permissions;
+mod writes;
+pub use permissions::{
+    Explained, Risk, auto, auto_warning, explain, load_auto, permission_mode, save_auto,
+    save_permission_mode,
+};
+pub(crate) use permissions::{automatic, diagnostic, removal_target, unattended_command};
+pub(crate) use writes::{PreparedWrite, commit_write, prepare_write};
+
+/// Default approval policy, before applying any explicit auto-mode exceptions.
 pub fn needs_approval(name: &str, args: &Value, read_files: bool) -> bool {
     TOOLS.iter().any(|t| t.name == name && t.approval)
         || (name == "read_file" && private(&expand(arg(args, "path"))))
@@ -153,10 +161,18 @@ pub fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
 
 /// Explain a malformed call in words a small model can fix on its next try.
 pub fn check(name: &str, args: &Value) -> Result<(), String> {
+    if !crate::lockdown::allows_tool(name) {
+        return Err(format!("{name} is unavailable in Lockdown."));
+    }
+    if !crate::abilities::enabled(name) {
+        return Err(format!(
+            "{name} is off in Abilities. Do not use another tool to bypass this."
+        ));
+    }
     if args.get(crate::local::CUT_OFF).is_some() {
         return Err(format!(
             "Your {name} call was cut off before it finished, so nothing ran. \
-             Try again with less in one call (for a long file, write it in parts)."
+             Only retry if the complete request fits in one call. Never split a file replacement."
         ));
     }
     let Some(tool) = TOOLS.iter().find(|t| t.name == name) else {
@@ -192,11 +208,11 @@ pub fn label(name: &str, args: &Value) -> String {
         "write_file" => format!(
             "Write {} ({} bytes)",
             arg(args, "path"),
-            arg(args, "content").len()
+            args["content"].as_str().unwrap_or_default().len()
         ),
         "web_search" => format!("Searched: {}", arg(args, "query")),
         "fetch_url" => format!("Opened {}", arg(args, "url")),
-        "remember" => format!("Remembered: {}", arg(args, "fact")),
+        "remember" => format!("Save to Me: {}", arg(args, "fact")),
         other => format!("Tried unknown tool {other}"),
     }
 }
@@ -324,31 +340,54 @@ pub enum Activity {
 }
 pub type Report = dyn Fn(Activity) + Send + Sync;
 
-pub async fn call(
+pub async fn call(http: &Client, name: &str, args: &Value, report: &Report) -> String {
+    outcome(http, name, args, report)
+        .await
+        .unwrap_or_else(|e| format!("Error: {e}"))
+}
+
+pub(crate) async fn outcome(
     http: &Client,
     name: &str,
     args: &Value,
-    sudo_password: Option<&str>,
     report: &Report,
-) -> String {
-    if let Err(e) = check(name, args) {
-        return format!("Error: {e}");
-    }
-    let out = match name {
-        "run_command" => shell(arg(args, "command"), sudo_password, 300).await,
-        "read_file" => read_path(arg(args, "path")),
-        "write_file" => write_file(arg(args, "path"), args["content"].as_str().unwrap_or("")),
-        "web_search" => web_search(http, arg(args, "query"), report).await,
-        "fetch_url" => fetch_url(http, arg(args, "url"), report).await,
-        "remember" => crate::persona::remember(arg(args, "fact"))
-            .map(|()| "Saved to the user's profile.".into())
-            .map_err(|e| e.to_string()),
-        _ => unreachable!("checked above"),
-    };
+) -> Result<String, String> {
+    check(name, args)?;
+    let out = crate::lockdown::online(async {
+        match name {
+            "run_command" => {
+                let command = arg(args, "command");
+                let removal = permissions::removal_target(command).map(expand);
+                let existed = removal.as_ref().is_some_and(|p| p.symlink_metadata().is_ok());
+                let output = shell(command, 300).await;
+                match (output, removal) {
+                    (Ok(_), Some(path)) if !existed || !absent(&path) => Err(
+                        "The command exited successfully, but removal was not verified. Do not repeat it automatically.".into()
+                    ),
+                    (result, _) => result,
+                }
+            }
+            "read_file" => read_path(arg(args, "path")),
+            "write_file" => {
+                let plan = prepare_write(args)?;
+                if plan.requires_confirmation() {
+                    return Err("Empty replacement requires interactive approval.".into());
+                }
+                commit_write(plan).await
+            }
+            "web_search" => web_search(http, arg(args, "query"), report).await,
+            "fetch_url" => fetch_url(http, arg(args, "url"), report).await,
+            // Like schedule, this needs the actual user request and runs in local::run_call.
+            "remember" => Err("Cannot save memory without a user message.".into()),
+            _ => Err("Unsupported direct tool call".into()),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
     match out {
-        Ok(s) if s.trim().is_empty() => "(done, no output)".into(),
-        Ok(s) => clip(&s, LIMIT),
-        Err(e) => format!("Error: {}", clip(&e, 600)),
+        Ok(s) if s.trim().is_empty() => Ok("(done, no output)".into()),
+        Ok(s) => Ok(clip(&s, LIMIT)),
+        Err(e) => Err(clip(&e, 600)),
     }
 }
 
@@ -390,17 +429,12 @@ pub fn summary(name: &str, out: &str) -> String {
     first.to_string()
 }
 
-#[cfg(not(windows))]
-pub fn askpass_path() -> PathBuf {
-    crate::engine::data_dir().join("askpass")
-}
-
 /// The shell commands run in, for the model to write commands for.
 pub const SHELL: &str = if cfg!(windows) { "PowerShell" } else { "bash" };
 
 /// On Windows: PowerShell, without a window of its own and without progress bars.
 #[cfg(windows)]
-fn command(cmd: &str, _sudo_password: Option<&str>) -> Command {
+fn command(cmd: &str) -> Command {
     let mut c = Command::new("powershell");
     c.args([
         "-NoProfile",
@@ -409,7 +443,10 @@ fn command(cmd: &str, _sudo_password: Option<&str>) -> Command {
         "Bypass",
         "-Command",
         &format!(
-            "$ProgressPreference='SilentlyContinue'; & {{\n{cmd}\n}} 2>&1 | Out-String -Width 200"
+            "$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.Encoding]::UTF8;\n\
+             & {{\n{cmd}\n}} 2>&1 | Out-String -Stream -Width 200\n\
+             if ($LASTEXITCODE) {{ exit $LASTEXITCODE }}\n\
+             if ($Error.Count) {{ exit 1 }}"
         ),
     ])
     .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
@@ -417,54 +454,157 @@ fn command(cmd: &str, _sudo_password: Option<&str>) -> Command {
 }
 
 /// Elsewhere: bash, detached from the terminal so nothing can grab the keyboard.
-/// `sudo` gets the password through an askpass helper, or fails fast when there is none.
 #[cfg(not(windows))]
-fn command(cmd: &str, sudo_password: Option<&str>) -> Command {
-    let script = format!(
-        "__p=\"${{TWYN_SUDO_PW-}}\"; unset TWYN_SUDO_PW\n\
-         sudo() {{ if [ -n \"$__p\" ]; then TWYN_SUDO_PW=\"$__p\" SUDO_ASKPASS=\"{}\" command sudo -A \"$@\"; else command sudo -n \"$@\"; fi; }}\n\
-         {{\n{cmd}\n}} 2>&1",
-        askpass_path().display()
-    );
+fn command(cmd: &str) -> Command {
     let mut c = Command::new("bash");
+    if diagnostic(cmd) && cmd.contains('|') {
+        c.args(["-o", "pipefail"]);
+    }
+    c.env_remove("BASH_ENV").env_remove("ENV");
+    for (key, _) in std::env::vars_os() {
+        if key.as_encoded_bytes().starts_with(b"BASH_FUNC_") {
+            c.env_remove(key);
+        }
+    }
     c.arg("-c")
-        .arg(script)
+        .arg(format!("{{\n{cmd}\n}} 2>&1"))
+        .env_remove("SUDO_ASKPASS")
+        .env_remove("TWYN_SUDO_PW")
         .env("DEBIAN_FRONTEND", "noninteractive")
         .env("TERM", "dumb")
         .env("PAGER", "cat")
         .env("SYSTEMD_PAGER", "");
-    // Only commands that actually call sudo see the password.
-    if let Some(p) = sudo_password.filter(|_| uses_sudo(cmd)) {
-        c.env("TWYN_SUDO_PW", p);
-    }
     #[cfg(unix)]
     unsafe {
         c.pre_exec(|| {
-            libc::setsid();
+            #[cfg(target_os = "linux")]
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
             Ok(())
         });
     }
     c
 }
 
-/// Whether a command line actually calls `sudo`, so the password goes only where it's needed.
-#[cfg(not(windows))]
-fn uses_sudo(cmd: &str) -> bool {
-    cmd.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
-        .any(|w| w == "sudo")
+/// Never elevate a shell, a user-controlled executable, or arbitrary options.
+/// Only the system authentication agent may prompt. No terminal fallback.
+pub fn admin_request(cmd: &str) -> bool {
+    cmd.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|w| matches!(w, "sudo" | "pkexec" | "doas" | "su" | "runas"))
 }
 
-async fn shell(cmd: &str, sudo_password: Option<&str>, secs: u64) -> Result<String, String> {
+fn disk_scan_path(path: &str) -> bool {
+    path.starts_with('/')
+        && path.len() <= 400
+        && path
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"/._-+".contains(&c))
+        && !path.split('/').any(|part| matches!(part, "." | ".."))
+}
+
+fn admin_command(cmd: &str) -> Result<Command, String> {
+    let unsupported = "I didn't run this command. Only individual supported Linux administrator commands can be approved. Never enter your password in chat.";
+    if !cfg!(target_os = "linux") || cmd.len() > 512 || cmd.chars().any(char::is_control) {
+        return Err(unsupported.into());
+    }
+    let words: Vec<_> = cmd.split(' ').filter(|s| !s.is_empty()).collect();
+    let program = match words.as_slice() {
+        ["sudo", "id"] | ["sudo", "id", "-u"] => "/usr/bin/id",
+        ["sudo", "du", "-xhd1" | "-xhd2" | "-xsh", path]
+        | ["sudo", "du", "-xh", "--max-depth=1" | "--max-depth=2", path]
+            if disk_scan_path(path) => "/usr/bin/du",
+        ["sudo","du",..]=>return Err("I didn't run this scan. Use sudo du -xhd1 followed by one absolute folder path, without pipes or redirects.".into()),
+        ["sudo", "journalctl", "--disk-usage"] => "/usr/bin/journalctl",
+        ["sudo", "lsblk", "-f"] => "/usr/bin/lsblk",
+        ["sudo", "systemctl", "--failed", "--no-pager"] => "/usr/bin/systemctl",
+        ["sudo", "apt" | "apt-get", "update"] | ["sudo", "apt" | "apt-get", "-y", "update"] => {
+            if words[1] == "apt" {
+                "/usr/bin/apt"
+            } else {
+                "/usr/bin/apt-get"
+            }
+        }
+        ["sudo", "apt" | "apt-get", "-y", "install", packages @ ..]
+        | ["sudo", "apt" | "apt-get", "install", "-y", packages @ ..]
+            if !packages.is_empty()
+                && packages.iter().all(|s| {
+                    s.starts_with(|c: char| c.is_ascii_alphanumeric())
+                        && !s.ends_with(['-', '+'])
+                        && s.bytes().all(|b| {
+                            b.is_ascii_lowercase() || b.is_ascii_digit() || b".+-".contains(&b)
+                        })
+                }) =>
+        {
+            if words[1] == "apt" {
+                "/usr/bin/apt"
+            } else {
+                "/usr/bin/apt-get"
+            }
+        }
+        _ => return Err(unsupported.into()),
+    };
+    let mut c = Command::new("/usr/bin/pkexec");
+    c.env_clear()
+        .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+        .args(["--disable-internal-agent", program])
+        .args(&words[2..]);
+    #[cfg(unix)]
+    c.process_group(0);
+    Ok(c)
+}
+
+pub(crate) fn check_admin(cmd: &str) -> Result<(), String> {
+    admin_command(cmd)?;
+    if !std::path::Path::new("/usr/bin/pkexec").is_file() {
+        return Err("System authentication is unavailable. Nothing ran.".into());
+    }
+    Ok(())
+}
+
+// A shell often waits for another program. On cancellation, stop its private process
+// group before kill_on_drop reaps the shell, so the foreground program stops too.
+#[cfg(unix)]
+struct CommandGroup(Option<u32>);
+
+#[cfg(unix)]
+impl Drop for CommandGroup {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            // Both execution paths create a private group with the child's PID.
+            unsafe {
+                libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+async fn shell(cmd: &str, secs: u64) -> Result<String, String> {
+    crate::lockdown::require_online().map_err(|e| e.to_string())?;
     if cmd.is_empty() {
         return Err("Empty command".into());
     }
-    let mut c = command(cmd, sudo_password);
-    c.current_dir(dirs::home_dir().unwrap_or_default())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
+    let admin = admin_request(cmd);
+    let mut c = if admin {
+        admin_command(cmd)?
+    } else {
+        command(cmd)
+    };
+    c.current_dir(if admin {
+        PathBuf::from("/")
+    } else {
+        dirs::home_dir().unwrap_or_default()
+    })
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .kill_on_drop(true);
     let mut child = c.spawn().map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    let mut group = CommandGroup(child.id());
     let mut stdout = child.stdout.take().unwrap();
     let mut buf = Vec::new();
     let read = async {
@@ -477,17 +617,25 @@ async fn shell(cmd: &str, sudo_password: Option<&str>, secs: u64) -> Result<Stri
                 Ok(_) => {}
             }
         }
-        child.wait().await
+        let status = child.wait().await;
+        #[cfg(unix)]
+        {
+            group.0 = None;
+        }
+        status
     };
     match tokio::time::timeout(Duration::from_secs(secs), read).await {
         Ok(Ok(status)) => {
             let text = String::from_utf8_lossy(&buf).to_string();
             let code = status.code().unwrap_or(-1);
-            Ok(if code == 0 {
-                text
+            if admin && matches!(code, 126 | 127) {
+                return Err("System authorization cancelled or unavailable.".into());
+            }
+            if code == 0 {
+                Ok(text)
             } else {
-                format!("{text}\n[exit code {code}]")
-            })
+                Err(format!("[exit code {code}] {text}"))
+            }
         }
         Ok(Err(e)) => Err(e.to_string()),
         Err(_) => Err(format!(
@@ -553,20 +701,13 @@ fn read_file(p: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&buf).to_string())
 }
 
-fn write_file(p: &str, content: &str) -> Result<String, String> {
-    let path = expand(p);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&path, content).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(format!(
-        "Saved {} ({} bytes)",
-        path.display(),
-        content.len()
-    ))
+fn absent(path: &std::path::Path) -> bool {
+    path.symlink_metadata()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
 }
 
 async fn get_text(http: &Client, url: &str) -> Result<String, String> {
+    crate::lockdown::require_online().map_err(|e| e.to_string())?;
     let mut r = http
         .get(url)
         .header(
@@ -580,6 +721,24 @@ async fn get_text(http: &Client, url: &str) -> Result<String, String> {
     if !r.status().is_success() {
         return Err(format!("HTTP {}", r.status()));
     }
+    let mime = r
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if !(mime.is_empty()
+        || mime.starts_with("text/")
+        || mime.ends_with("+xml")
+        || mime.ends_with("+json")
+        || matches!(mime.as_str(), "application/json" | "application/xml"))
+    {
+        return Err("Skipped a non-text download.".into());
+    }
     let mut body = Vec::new();
     while let Some(chunk) = r.chunk().await.map_err(|e| e.to_string())? {
         body.extend_from_slice(&chunk);
@@ -587,7 +746,22 @@ async fn get_text(http: &Client, url: &str) -> Result<String, String> {
             break;
         }
     }
-    Ok(String::from_utf8_lossy(&body).to_string())
+    web_text(&body)
+}
+
+fn web_text(body: &[u8]) -> Result<String, String> {
+    if body.starts_with(b"%PDF-") || body.iter().any(|b| matches!(b,0..=8|14..=31|127)) {
+        return Err("Skipped binary content.".into());
+    }
+    Ok(String::from_utf8_lossy(body).into_owned())
+}
+
+#[test]
+fn binary_downloads_are_not_page_reads() {
+    assert!(web_text(b"%PDF-1.7\n").is_err());
+    assert!(web_text(b"abc\0abc").is_err());
+    assert!(web_text(b"abc\x1b[0m").is_err());
+    assert_eq!(web_text(b"<p>Text</p>\n").unwrap(), "<p>Text</p>\n");
 }
 
 fn enc(q: &str) -> String {
@@ -645,7 +819,12 @@ async fn web_search(http: &Client, q: &str, report: &Report) -> Result<String, S
         );
         let v: Value =
             serde_json::from_str(&get_text(http, &url).await?).map_err(|e| e.to_string())?;
-        for r in v["results"].as_array().into_iter().flatten().take(5) {
+        let limit = if crate::research::current() == crate::research::Depth::Deep {
+            10
+        } else {
+            5
+        };
+        for r in v["results"].as_array().into_iter().flatten().take(limit) {
             found(
                 &mut hits,
                 report,
@@ -755,8 +934,13 @@ async fn exa(http: &Client, q: &str, report: &Report) -> Option<Vec<Hit>> {
     report(Activity::Visit {
         url: "https://exa.ai".into(),
     });
+    let limit = if crate::research::current() == crate::research::Depth::Deep {
+        10
+    } else {
+        4
+    };
     let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-        "name": "web_search_exa", "arguments": {"query": q, "numResults": 4}}});
+        "name": "web_search_exa", "arguments": {"query": q, "numResults": limit}}});
     let mut req = http
         .post(EXA_URL)
         .header("Accept", "application/json, text/event-stream")
@@ -765,7 +949,7 @@ async fn exa(http: &Client, q: &str, report: &Report) -> Option<Vec<Hit>> {
     if let Ok(key) = std::env::var("EXA_API_KEY") {
         req = req.header("x-api-key", key);
     }
-    let reply = req.send().await.ok()?;
+    let reply = crate::lockdown::online(req.send()).await.ok()?.ok()?;
     if !reply.status().is_success() {
         crate::log_error(&anyhow::anyhow!("Exa search: HTTP {}", reply.status()));
         return None;
@@ -829,7 +1013,7 @@ async fn live_exa() {
 /// The part of a page that answers the question: its opening sentence, then the sentences
 /// sharing the most words with the query, preferring ones about the present ("current",
 /// "as of", this year). Kept in page order, within `max` characters, to spare the small context.
-fn excerpt(text: &str, query: &str, max: usize) -> String {
+pub(crate) fn excerpt(text: &str, query: &str, max: usize) -> String {
     let words: Vec<String> = topic(query)
         .split_whitespace()
         .filter(|w| w.len() > 2)
@@ -1025,6 +1209,9 @@ async fn fetch_url(http: &Client, url: &str, report: &Report) -> Result<String, 
     }
     report(Activity::Visit { url: url.into() });
     let (title, text) = readable(&get_text(http, url).await?, url);
+    if text.trim().is_empty() {
+        return Err("Page had no readable content".into());
+    }
     report(Activity::Read {
         url: url.into(),
         title: title.clone(),
@@ -1048,7 +1235,12 @@ fn readable(html: &str, url: &str) -> (String, String) {
         .map(|a| (a.title, a.text_content.to_string()))
         .unwrap_or_else(|_| (String::new(), strip_tags(html)));
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let text = match text.char_indices().nth(PAGE_CHARS) {
+    let limit = if crate::research::current() == crate::research::Depth::Deep {
+        50_000
+    } else {
+        PAGE_CHARS
+    };
+    let text = match text.char_indices().nth(limit) {
         Some((cut, _)) => format!("{}…", &text[..cut]),
         None => text,
     };
@@ -1100,6 +1292,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn write_label_counts_the_exact_bytes() {
+        let content = " é\n";
+        let label = label("write_file", &json!({"path":"notes.txt","content":content}));
+        assert!(label.ends_with("(4 bytes)"));
+    }
+
+    #[test]
     fn strips_html() {
         let t = strip_tags(
             "<html><style>a{}</style><p>Hi &amp; <b>bye</b></p><script>x()</script></html>",
@@ -1118,10 +1317,70 @@ mod tests {
 
     #[tokio::test]
     async fn shell_reports_exit_code_and_sudo_fails_fast() {
-        let out = shell("echo hi; exit 3", None, 10).await.unwrap();
-        assert!(out.contains("hi") && out.contains("exit code 3"));
-        let out = shell("sudo -k true", None, 10).await.unwrap();
-        assert!(!out.contains("Timed out"));
+        let out = shell("echo hi; exit 3", 10).await.unwrap_err();
+        assert!(out.contains("hi") && out.contains("exit code 3"), "{out:?}");
+        for cmd in [
+            "sudo -k true",
+            "sudo bash",
+            "sudo id; echo hi",
+            "sudo apt -y install -o",
+            "sudo apt -y install ./x.deb",
+            "sudo apt -y install a-",
+            "sudo id\nid",
+            "pkexec id",
+        ] {
+            assert!(shell(cmd, 10).await.is_err());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let c = admin_command("sudo apt -y install curl").unwrap();
+            assert_eq!(c.as_std().get_program(), "/usr/bin/pkexec");
+            assert!(c.as_std().get_args().eq([
+                "--disable-internal-agent",
+                "/usr/bin/apt",
+                "-y",
+                "install",
+                "curl"
+            ]));
+            assert!(
+                shell("grep NoNewPrivs /proc/self/status", 10)
+                    .await
+                    .unwrap()
+                    .contains('1')
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn admin_diagnostics_are_direct_argv_only() {
+        let c = admin_command("sudo du -xhd1 /var/lib").unwrap();
+        assert_eq!(c.as_std().get_program(), "/usr/bin/pkexec");
+        assert!(c.as_std().get_args().eq([
+            "--disable-internal-agent",
+            "/usr/bin/du",
+            "-xhd1",
+            "/var/lib"
+        ]));
+        for cmd in [
+            "sudo du -xh --max-depth=1 /",
+            "sudo journalctl --disk-usage",
+            "sudo lsblk -f",
+            "sudo systemctl --failed --no-pager",
+        ] {
+            assert!(admin_command(cmd).is_ok());
+        }
+        for cmd in [
+            "sudo du -xhd1 /var | sort",
+            "sudo du -xhd1 /tmp/../root",
+            "sudo du -xhd1 /var/*",
+            "sudo du -xhd1 /var;id",
+            "sudo du --files0-from=/etc/passwd",
+            "sudo journalctl --vacuum-size=1G",
+            "sudo systemctl restart service",
+        ] {
+            assert!(admin_command(cmd).is_err());
+        }
     }
 
     #[test]
@@ -1179,7 +1438,7 @@ async fn live_search() {
         "was Marie Curie a chemist",
         "twyn.chat",
     ] {
-        let out = call(&http, "web_search", &json!({"query": q}), None, &|_| {}).await;
+        let out = call(&http, "web_search", &json!({"query": q}), &|_| {}).await;
         println!("== {q}\n{out}\n-- trail: {}\n", summary("web_search", &out));
         assert!(!out.starts_with("Error"));
     }

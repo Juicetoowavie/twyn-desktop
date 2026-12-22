@@ -22,6 +22,7 @@ pub struct Usage {
     pub memory_mb: f64,
     /// Share of the graphics card, where the system reports it per process (NVIDIA).
     pub gpu: Option<f32>,
+    pub system_gpu: Option<f32>,
     /// Whether the web view's processes were found; without them this is the app alone.
     pub web_view: bool,
 }
@@ -97,6 +98,7 @@ impl Meter {
             cpu: cpu / cores,
             memory_mb: memory as f64 / 1_048_576.0,
             gpu: None,
+            system_gpu: None,
             web_view,
         };
         (pids, usage)

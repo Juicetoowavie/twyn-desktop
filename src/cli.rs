@@ -8,9 +8,27 @@ use crate::{
 use anyhow::{Context, Result};
 use std::io::{BufRead, Write};
 
+pub fn lockdown(args: &[String]) -> Result<()> {
+    match args {
+        [] => {}
+        [s] if s == "status" => {}
+        [s] if s == "on" || s == "off" => twyn::lockdown::set(s == "on")?,
+        _ => anyhow::bail!("usage: twyn lockdown [on|off|status]"),
+    }
+    println!(
+        "Lockdown: {}",
+        if twyn::lockdown::enabled() {
+            "on"
+        } else {
+            "off"
+        }
+    );
+    Ok(())
+}
+
 const HELP: &str = "usage: twyn ask [--yes] [--model ID] [--verbose] [QUESTION]
   Without QUESTION, reads one question per line from stdin as one conversation.
-  --yes      approve every command and file write (no sudo password)
+  --yes      approve ordinary commands and writes; administrator actions are refused
   --model    use this installed model instead of the one chosen in the app
   --verbose  also print what is sent to and received from the model";
 
@@ -24,7 +42,14 @@ pub async fn ask(args: &[String]) -> Result<()> {
         match a.as_str() {
             "--yes" => yes = true,
             "--verbose" => verbose = true,
-            "--model" => model = it.next().cloned(),
+            "--model" => {
+                model = Some(
+                    it.next()
+                        .filter(|v| !v.starts_with('-') && !v.trim().is_empty())
+                        .context("--model requires a model ID")?
+                        .clone(),
+                )
+            }
             "-h" | "--help" => {
                 println!("{HELP}");
                 return Ok(());
@@ -32,8 +57,10 @@ pub async fn ask(args: &[String]) -> Result<()> {
             _ => words.push(a.clone()),
         }
     }
+    // The agent's remember tool and background learning both update the shared profile.
+    std::fs::create_dir_all(engine::data_dir())?;
+    let _active = crate::store::lock()?.context("Close the other Twyn window before using ask.")?;
     let http = local::client()?;
-    let hw = crate::hardware::Hardware::detect();
     let (tx, mut progress) = tokio::sync::mpsc::unbounded_channel::<crate::download::Step>();
     tokio::spawn(async move {
         let mut last = "";
@@ -45,27 +72,30 @@ pub async fn ask(args: &[String]) -> Result<()> {
         }
     });
     // The model chosen in the app, unless one is named here; else the first one installed.
-    let db = crate::store::open().ok();
-    if let Some(db) = &db {
-        crate::servers::remember(crate::store::known_servers(db));
-    }
+    let db = crate::store::open().context("Could not load Twyn's permissions")?;
+    crate::servers::remember(crate::store::known_servers(&db));
     let id = model
-        .or_else(|| db.as_ref().and_then(|db| crate::store::get(db, "model")))
+        .or_else(|| crate::store::get(&db, "model"))
         .or_else(|| models::installed().first().map(|m| m.name.clone()))
         .context("No model set up yet. Open Twyn once to choose one.")?;
-    let hints = db.as_ref().map_or(
-        engine::Hints {
-            prompt_tps: 40.0,
-            wake_secs: 60.0,
-        },
-        |db| crate::store::hints(db, &id),
+    anyhow::ensure!(
+        twyn::lockdown::model_allowed(&id),
+        "Lockdown requires a local model."
     );
+    let hints = crate::store::hints(&db, &id);
+    // A server chooses its own hardware. Only size engines we start ourselves.
+    let external = crate::servers::app_of(&id);
+    let hw = if external.is_some() {
+        Default::default()
+    } else {
+        crate::hardware::Hardware::detect()
+    };
     let server = engine::prepare(&http, &hw, &id, hints, &tx).await?.server;
     let at = server.endpoint();
     eprintln!(
         "… ready: {} on {} · {}{}",
         server.model,
-        hw.summary(),
+        external.map(str::to_owned).unwrap_or_else(|| hw.summary()),
         engine::describe(&server.variant),
         if server.drafting {
             " · drafting ahead"
@@ -87,21 +117,36 @@ pub async fn ask(args: &[String]) -> Result<()> {
     // folded into a running summary.
     let mut memory = local::Memory {
         context: at.context,
-        summary: String::new(),
+        surroundings: format!(
+            " Current interface: twyn ask (noninteractive terminal). Approval prompts are {}. Administrator requests are always declined.",
+            if yes {
+                "declined except for supported simple commands and ordinary writes without explicit Ask rules (--yes)"
+            } else {
+                "automatically declined"
+            }
+        ),
+        ..Default::default()
     };
+    memory.describe_model(&server.model, None);
     let mut covered = 0;
     for q in questions.into_iter().filter(|q| !q.trim().is_empty()) {
-        println!("\nyou   {q}");
+        println!("\nyou   {}", printable(&q));
         let start = std::time::Instant::now();
         let reply = turn(&http, &at, &history, &memory, &q, yes, verbose).await?;
         println!("      ({:.1}s)", start.elapsed().as_secs_f32());
-        if local::personal(&q) {
+        if local::personal(&q)
+            && twyn::abilities::mode("remember") == twyn::abilities::Mode::Automatic
+        {
             for fact in local::learn(&http, &at, &q).await.unwrap_or_default() {
-                println!("      ✎ learned: {fact}");
-                let _ = crate::persona::remember(&fact);
+                if twyn::abilities::mode("remember") == twyn::abilities::Mode::Automatic
+                    && matches!(crate::persona::remember(&q, &fact), Ok(true))
+                {
+                    println!("      ✎ learned: {fact}");
+                }
             }
         }
         history.push((q, reply));
+        memory.last_exchange = twyn::now();
         let start = local::window_start(&history, &memory, "");
         if start > covered {
             match local::compact(&http, &at, &memory.summary, &history[covered..start]).await {
@@ -136,7 +181,11 @@ async fn turn(
     let msgs = local::context_with(history, q, memory);
     let task = tokio::spawn({
         let (h, a) = (http.clone(), at.clone());
-        async move { local::agent(h, a, msgs, &tx).await }
+        async move {
+            twyn::activity::Run::new(None, "ask")?
+                .track(local::agent(h, a, msgs, &tx))
+                .await
+        }
     });
     let mut text = String::new();
     let mut out = std::io::stdout();
@@ -148,18 +197,18 @@ async fn turn(
                 print!("{}", printable(&t));
             }
             Update::Clear => {
-                if !text.is_empty() {
+                if !local::without_trail(&text).trim().is_empty() {
                     println!("\n      [reply discarded]");
                     print!("      ");
                 }
-                text.clear();
+                local::reply::clear(&mut text);
             }
             Update::Step(s) => {
                 println!("\n      {}", printable(&s));
                 print!("      ");
-                text += &format!("\n{s}\n");
+                local::reply::step(&mut text, &s);
             }
-            Update::Log(l) if verbose => println!("\n      · {l}"),
+            Update::Log(l) if verbose => println!("\n      · {}", printable(&l)),
             Update::Stats(t) if verbose => println!(
                 "\n      · read {} tokens in {:.1}s, wrote {} at {:.1}/s",
                 t["prompt_n"],
@@ -167,30 +216,28 @@ async fn turn(
                 t["predicted_n"],
                 t["predicted_per_second"].as_f64().unwrap_or(0.0)
             ),
-            Update::Ask { label, reply, .. } => {
+            Update::Ask {
+                label,
+                explanation,
+                reply,
+                unattended,
+                ..
+            } => {
+                let yes = yes && unattended;
                 println!(
-                    "\n      ? {label} → {}",
+                    "{} · {}",
+                    explanation.level,
+                    printable(&explanation.summary)
+                );
+                println!(
+                    "\n      ? {} → {}",
+                    printable(&label),
                     if yes { "approved" } else { "declined" }
                 );
-                let _ = reply.send(yes.then(String::new));
+                let _ = reply.send(yes);
             }
-            Update::Routine(p, reply) => {
-                let ok = if yes {
-                    match crate::routines::save_now(&p) {
-                        Ok(()) => true,
-                        Err(e) => {
-                            eprintln!("\n      (couldn't save the routine: {e})");
-                            false
-                        }
-                    }
-                } else {
-                    false
-                };
-                println!(
-                    "\n      ? routine {p:?} → {}",
-                    if ok { "approved" } else { "declined" }
-                );
-                let _ = reply.send(ok);
+            Update::Routine(_, reply) => {
+                let _ = reply.send(twyn::routines::Decision::ReviewRequired);
             }
             _ => {}
         }

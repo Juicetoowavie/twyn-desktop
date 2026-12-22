@@ -220,14 +220,29 @@ impl Proposal {
         format!("{when}\nAction: {}\nLabel: {}", self.action, self.message)
     }
     pub fn save(&self, db: &Connection, at: i64) -> Result<()> {
+        crate::lockdown::require_online()?;
         let t = trigger(&self.when)?;
         let due = if matches!(t, Trigger::Clock(_)) {
             next(&t, at)?
         } else {
             at
         };
-        let added=db.execute("INSERT OR IGNORE INTO routine(spec,action,label,due) SELECT ?,?,?,? WHERE (SELECT count(*) FROM routine)<32",params![self.when,self.action,self.message,due])?;
-        ensure!(added == 1, "Duplicate routine or 32 routine limit");
+        let added = db
+            .execute(
+                "INSERT INTO routine(spec,action,label,due) SELECT ?,?,?,?
+             WHERE (SELECT count(*) FROM routine)<32",
+                params![self.when, self.action, self.message, due],
+            )
+            .map_err(|e| {
+                if e.sqlite_error().is_some_and(|err| {
+                    err.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+                }) {
+                    anyhow::anyhow!("This routine already exists. Check whether it is paused.")
+                } else {
+                    e.into()
+                }
+            })?;
+        ensure!(added == 1, "Limit of 32 routines reached");
         Ok(())
     }
 }
@@ -236,13 +251,6 @@ pub fn init(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS routine(id INTEGER PRIMARY KEY AUTOINCREMENT,spec TEXT NOT NULL,action TEXT NOT NULL,label TEXT NOT NULL,due INTEGER NOT NULL,paused INTEGER DEFAULT 0,latched INTEGER DEFAULT 0,UNIQUE(spec,action,label));
  CREATE TABLE IF NOT EXISTS routine_log(id INTEGER PRIMARY KEY AUTOINCREMENT,job INTEGER,at INTEGER,result TEXT);")?;
     Ok(())
-}
-
-/// Save a routine approved in the plain-terminal client (`twyn ask --yes`).
-pub fn save_now(p: &Proposal) -> Result<()> {
-    let db = Connection::open(engine::data_dir().join("chats.sqlite3"))?;
-    init(&db)?;
-    p.save(&db, now())
 }
 
 struct Sample {
@@ -327,14 +335,18 @@ fn due(db: &mut Connection, at: i64, sample: &Sample) -> Result<Vec<Fired>> {
     Ok(jobs)
 }
 async fn summarize(at: Endpoint, stats: String) -> Result<String> {
-    let v:Value=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(45)).build()?.post(format!("{}/v1/chat/completions",at.url)).bearer_auth(&at.key).json(&at.request(json!({"messages":[{"role":"user","content":format!("Explain these measurements in one short sentence without guessing totals: {stats}")}],"max_tokens":90,"temperature":0}))).send().await?.error_for_status()?.json().await?;
-    Ok(v["choices"][0]["message"]["content"]
-        .as_str()
-        .context("No summary")?
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(400)
-        .collect())
+    crate::servers::require_allowed(&at.url)?;
+    let v:Value=crate::local::direct_client()?.post(format!("{}/v1/chat/completions",at.url)).timeout(Duration::from_secs(45)).bearer_auth(&at.key).json(&at.request(json!({"messages":[{"role":"user","content":format!("Explain these measurements in one short sentence without guessing totals: {stats}")}],"max_tokens":90,"temperature":0}))).send().await?.error_for_status()?.json().await?;
+    Ok(crate::local::prose(
+        v["choices"][0]["message"]["content"]
+            .as_str()
+            .context("No summary")?,
+        0,
+    )
+    .chars()
+    .filter(|c| !c.is_control())
+    .take(400)
+    .collect())
 }
 /// Runs due routines in the background, at most once a second.
 #[derive(Default)]
@@ -347,6 +359,12 @@ pub struct Ticker {
 impl Ticker {
     /// Run whatever is due. Returns true when something happened that the user should see.
     pub async fn tick(&mut self, db: &mut Connection, endpoint: Option<Endpoint>) -> Result<bool> {
+        if crate::lockdown::enabled() {
+            if let Some(task) = self.summary.take() {
+                task.abort();
+            }
+            return Ok(false);
+        }
         let at = now();
         if self.last == at {
             return Ok(false);
@@ -385,8 +403,9 @@ impl Ticker {
                 self.summary = Some(tokio::spawn(async move {
                     (
                         ids,
-                        summarize(ep, sample.text())
+                        crate::lockdown::online(summarize(ep, sample.text()))
                             .await
+                            .and_then(|v| v)
                             .unwrap_or_else(|_| "Summary unavailable".into()),
                     )
                 }));
@@ -435,24 +454,122 @@ pub fn activity(db: &Connection, limit: u32) -> Result<Vec<(String, String)>> {
 
 /// Pause a routine, or resume it from now.
 pub fn toggle(db: &Connection, id: i64) -> Result<()> {
-    let spec: String = db.query_row("SELECT spec FROM routine WHERE id=?", [id], |r| r.get(0))?;
-    db.execute(
-        "UPDATE routine SET paused=NOT paused,due=?,latched=0 WHERE id=?",
-        params![next(&trigger(&spec)?, now())?, id],
-    )?;
+    let paused: bool = db.query_row("SELECT paused FROM routine WHERE id=?", [id], |r| r.get(0))?;
+    set_paused(db, id, !paused)
+}
+
+/// A stale view must never reverse a pause or move an already active job's due time.
+pub fn set_paused(db: &Connection, id: i64, paused: bool) -> Result<()> {
+    crate::lockdown::require_online()?;
+    let changed = if paused {
+        db.execute("UPDATE routine SET paused=1 WHERE id=? AND paused=0", [id])?
+    } else {
+        let spec: String =
+            db.query_row("SELECT spec FROM routine WHERE id=?", [id], |r| r.get(0))?;
+        db.execute(
+            "UPDATE routine SET paused=0,due=?,latched=0 WHERE id=? AND paused=1",
+            params![next(&trigger(&spec)?, now())?, id],
+        )?
+    };
+    ensure!(changed == 1, "Routine changed. Refresh the list.");
     Ok(())
 }
 
 pub fn delete(db: &Connection, id: i64) -> Result<()> {
-    db.execute("DELETE FROM routine WHERE id=?", [id])?;
+    crate::lockdown::require_online()?;
+    ensure!(
+        db.execute("DELETE FROM routine WHERE id=?", [id])? == 1,
+        "Routine no longer exists"
+    );
     Ok(())
 }
 
-/// Answer a routine the twyn proposed: save it if approved. Returns whether it was saved.
-pub fn decide(db: &Connection, p: &Proposal, approve: bool) -> Result<bool> {
+/// A dropped reply means the outcome is unknown, even if the UI already wrote to SQLite.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Decision {
+    Saved,
+    Declined,
+    ReviewRequired,
+    Failed(String),
+}
+pub type Reply = tokio::sync::oneshot::Sender<Decision>;
+
+/// Give the UI and the tool dispatcher the same result of a single save attempt.
+pub fn decide(db: &Connection, p: &Proposal, approve: bool, reply: Reply) -> Result<bool> {
+    ensure!(
+        !reply.is_closed(),
+        "Routine request expired. Nothing saved."
+    );
     if !approve {
+        let _ = reply.send(Decision::Declined);
         return Ok(false);
     }
-    p.save(db, now())?;
+    if let Err(e) = p.save(db, now()) {
+        let message = format!("Could not save routine: {e}");
+        let _ = reply.send(Decision::Failed(message.clone()));
+        anyhow::bail!(message);
+    }
+    let _ = reply.send(Decision::Saved);
     Ok(true)
+}
+
+#[test]
+fn approvals_report_save_failure_without_replacing_jobs() -> Result<()> {
+    use tokio::sync::oneshot::channel;
+    let db = Connection::open_in_memory()?;
+    init(&db)?;
+    let p = Proposal::parse(&json!({"when":"* * * * *","action":"reminder","message":"Test"}))?;
+    let (tx, mut rx) = channel();
+    assert!(!decide(&db, &p, false, tx)?);
+    assert_eq!(rx.try_recv()?, Decision::Declined);
+    let (tx, rx) = channel();
+    drop(rx);
+    assert!(decide(&db, &p, true, tx).is_err());
+    assert!(list(&db)?.is_empty());
+    let (tx, mut rx) = channel();
+    assert!(decide(&db, &p, true, tx)?);
+    assert_eq!(rx.try_recv()?, Decision::Saved);
+    let id = list(&db)?[0].id;
+    set_paused(&db, id, true)?;
+    let (tx, mut rx) = channel();
+    let err = decide(&db, &p, true, tx).unwrap_err().to_string();
+    assert!(err.contains("already exists"));
+    assert_eq!(rx.try_recv()?, Decision::Failed(err));
+    let rows = list(&db)?;
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].paused && rows[0].id == id);
+    db.execute_batch("PRAGMA query_only = ON")?;
+    let (tx, mut rx) = channel();
+    let other = Proposal {
+        message: "Another".into(),
+        ..p
+    };
+    let err = decide(&db, &other, true, tx).unwrap_err().to_string();
+    assert_eq!(rx.try_recv()?, Decision::Failed(err));
+    assert_eq!(list(&db)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn management_keeps_due_jobs_and_results() -> Result<()> {
+    let mut db = Connection::open_in_memory()?;
+    init(&db)?;
+    let at = now();
+    for label in ["first", "second"] {
+        Proposal::parse(&json!({"when":"* * * * *","action":"reminder","message":label}))?
+            .save(&db, at - 120)?;
+    }
+    let rows = list(&db)?;
+    let sample = Sample { disk: None, ram: 0 };
+    set_paused(&db, rows[0].id, true)?;
+    assert!(set_paused(&db, rows[1].id, false).is_err());
+    assert_eq!(due(&mut db, at, &sample)?.len(), 1);
+    assert_eq!(activity(&db, 1)?[0].1, "first");
+    set_paused(&db, rows[0].id, false)?;
+    delete(&db, rows[1].id)?;
+    assert!(delete(&db, rows[1].id).is_err());
+    assert!(due(&mut db, at, &sample)?.is_empty());
+    assert_eq!(due(&mut db, at + 120, &sample)?.len(), 1);
+    assert_eq!(activity(&db, 2)?[0].1, "second");
+    Ok(())
 }

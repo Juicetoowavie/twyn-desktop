@@ -98,7 +98,9 @@ void main() {
   float r = coreDistance(p, inside, travel);
   float blur = .075 + .055 * travel + .04 * fresnel;
   float center = exp(-r * r / (blur * blur));
-  float scatter = exp(-4.2 * length(cross(p, ray)));
+  float radial = length(cross(p, ray));
+  center = max(center, .90 * exp(-radial * radial / .0225));
+  float scatter = exp(-4.2 * radial);
   vec3 second;
   float reflectedR = coreDistance(exitPoint, bounce, traceGlass(exitPoint, bounce, second));
   float caustic = exp(-reflectedR * 5.) * (trapped ? .67 : .18);
@@ -187,16 +189,64 @@ function tumble(turn, pitch) {
   return [m, t];
 }
 
-// Both renderers advance from the last pose, even when the activity changes mid-turn.
-function animateGlass(canvas, speed, draw, dispose) {
-  let yaw = Math.random() * 6 * speed, pitch = yaw * 0.6 + 0.5;
+// Keep the wake cycle across renderer switches and separate from tool animations.
+class WakeLight {
+  status = "idle";
+  progress = 0;
+  level = 0;
+  light = 0;
+  energy = 0;
+
+  update({status, percent, stage}) {
+    if (status === "loading") {
+      if (this.status !== "loading") this.progress = 0;
+      // A finished download is only the first part of starting a model.
+      const loading = /^(loading the model|waking )/i.test(stage || "");
+      const part = Math.min(1, Math.max(0, (percent || 0) / 100));
+      this.progress = Math.max(this.progress, loading ? .18 + .82 * part : .18 * part);
+    }
+    this.status = status;
+    if (reducedMotion) this.step(0);
+  }
+
+  step(dt) {
+    const ready = this.status === "ready", loading = this.status === "loading";
+    const target = ready ? 1 : loading ? .19 + .65 * this.progress : 0;
+    const rate = target < this.level ? 5 : ready ? 1.9 : 1.15;
+    this.level += (target - this.level) * (reducedMotion ? 1 : 1 - Math.exp(-rate * dt));
+    if (this.level < .002 && !target) this.level = 0;
+    // The renderer already breathes. A second pulse here used to black out the core.
+    this.light = this.level;
+    this.energy = this.level * this.level;
+  }
+}
+
+// Publish the rendered pose, never pointer coordinates or a screen image.
+let lastMirror = -Infinity, sendingMirror = false;
+function mirrorPose(spin, q, time, breath, strike, a, b, mix, written) {
+  const now = performance.now();
+  if (!(now < window.mirrorUntil) || document.hidden || sendingMirror || now-lastMirror<30) return;
+  lastMirror=now;
+  sendingMirror=true;
+  const frame=[q.x,q.y,q.z,q.w,time,breath,strike,a,b,mix,written,spin.yaw,spin.pitch];
+  window.__TAURI__.core.invoke("mirror_pose",{frame}).catch(()=>{}).finally(()=>{sendingMirror=false;});
+}
+function syncSpin(spin,[yaw,pitch,vx,vy]) {
+  if (!spin.held) Object.assign(spin,{yaw,pitch,vx,vy,idle:0});
+}
+function animateGlass(canvas, speed, draw, dispose, wake) {
+  const spin = new Spin({ base: speed, chat: !!wake });
   let activity = 0, target = 0, phase = 0, light = 0, flash = 0;
   let voice = 0, beat = 0, momentum = 0;
-  let vx = 0, vy = 0, drift = 1, drag = null, last = performance.now(), raf;
-  const events = new AbortController();
-  // How lit it is (its model asleep: nearly dark; waking: rising with real progress).
-  let rest = 1, restTarget = 1;
-  const paint = () => draw(yaw, pitch, rest * (0.78 + 0.17 * activity + 0.12 * Math.sin(phase)), light);
+  let last = performance.now(), raf;
+  const paint = () => {
+    const breath=(wake?.light ?? 1) * (0.78 + 0.17 * activity + 0.12 * Math.sin(phase));
+    draw(spin.yaw, spin.pitch, breath, light);
+    if(wake && window.mirrorUntil) {
+      const x=spin.pitch/2,y=spin.yaw/2,s=Math.sin,c=Math.cos;
+      mirrorPose(spin,{x:s(x)*c(y),y:c(x)*s(y),z:s(x)*s(y),w:c(x)*c(y)},performance.now()/1000,breath,light,0,0,1,-1);
+    }
+  };
 
   function frame(now) {
     // Performance mode: half the frames.
@@ -204,7 +254,7 @@ function animateGlass(canvas, speed, draw, dispose) {
     const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
     last = now;
     activity += (target - activity) * (1 - Math.exp(-5 * dt));
-    rest += (restTarget - rest) * (1 - Math.exp(-2 * dt));
+    wake?.step(dt);
     phase += dt * (1.6 + 2.6 * activity);
     // Merge closely spaced text updates into a soft beat, without queuing flashes.
     const pulse = voice * (0.7 + 0.3 * Math.cos((now - beat) * Math.PI / 200));
@@ -214,78 +264,48 @@ function animateGlass(canvas, speed, draw, dispose) {
     momentum += (2.8 * voice - momentum) * (1 - Math.exp(-dt * (voice > 0.2 ? 1.35 : 0.9)));
     voice *= Math.exp(-6 * dt);
     flash *= Math.exp(-3 * dt);
-    if (!drag) {
-      drift += (1 - drift) * (1 - Math.exp(-4 * dt));
-      const step = (speed * (1 + 0.3 * activity) + momentum) * drift * dt;
-      yaw += step + vx * dt;
-      pitch += step * 0.6 + vy * dt;
-      vx *= Math.exp(-4 * dt);
-      vy *= Math.exp(-4 * dt);
-    }
+    spin.step(dt, speed * 0.3 * activity + (wake ? .32 : 1) * momentum, wake?.energy);
     paint();
     if (!reducedMotion) raf = requestAnimationFrame(frame);
   }
-  if (canvas.classList.contains('twyn-glass')) {
-    const on = (type, fn) => canvas.addEventListener(type, fn, { signal: events.signal });
-    on('pointerdown', e => {
-      if (drag || e.button !== 0) return;
-      canvas.setPointerCapture(e.pointerId);
-      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, time: e.timeStamp, moved: false };
-      // Any touch at all lights it up and makes its sound (see sound.js), the moment it lands.
-      flash = 1;
-      if (reducedMotion) paint();
-      canvas.dispatchEvent(new CustomEvent("twyn-touch", { bubbles: true, detail: { x: e.clientX, y: e.clientY } }));
-      vx = vy = drift = 0;
-    });
-    on('pointermove', e => {
-      if (drag?.id !== e.pointerId) return;
-      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-      if (!drag.moved && Math.hypot(dx, dy) < 4) return;
-      const scale = Math.PI / Math.max(1, canvas.clientWidth);
-      yaw += dx * scale;
-      pitch += dy * scale;
-      const rate = scale * 1000 / Math.max(8, e.timeStamp - drag.time);
-      const velocity = d => Math.max(-7, Math.min(7, d * rate));
-      vx = velocity(dx);
-      vy = velocity(dy);
-      Object.assign(drag, { x: e.clientX, y: e.clientY, time: e.timeStamp, moved: true });
-      if (reducedMotion) paint();
-    });
-    function release(e) {
-      if (drag?.id !== e.pointerId) return;
-      if (e.type !== 'pointerup' || e.timeStamp - drag.time > 80) vx = vy = 0;
-      if (!drag.moved && e.type === 'pointerup') {
-        if (reducedMotion) { yaw += 0.35; paint(); }
-        else { vx = 5; vy = -2; }
-      }
-      drag = null;
-    }
-    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) on(type, release);
+  let reset;
+  function strike() {
+    if (!reducedMotion) { flash = 1; return; }
+    clearTimeout(reset);
+    light = .6;
+    paint();
+    reset = setTimeout(() => { light = 0; paint(); }, 220);
   }
+  const detach = canvas.classList.contains("twyn-glass")
+    ? grabbable(canvas, spin, strike, reducedMotion ? paint : null)
+    : null;
   raf = requestAnimationFrame(frame);
   return {
-    strike() { flash = 1; },
+    strike,
     speak() {
       if (reducedMotion) return;
       if (voice < 0.14) beat = performance.now();
       voice = 1;
     },
     busy(on) { target = on ? 1 : 0; },
-    /** How lit it is, 0 to 1 (its model asleep or waking). */
-    rest(level) { restTarget = level; },
-    stop() { events.abort(); cancelAnimationFrame(raf); dispose?.(); },
+    repaint: paint,
+    syncSpin(data) { syncSpin(spin,data); },
+    stop() { clearTimeout(reset); detach?.(); cancelAnimationFrame(raf); dispose?.(); },
   };
 }
 
-function lightweightGlass(canvas, { shape = "icosahedron", color = "#9fe0ff", speed = 0.6, zoom = 1 } = {}) {
+function flatGlass(canvas, { shape = "icosahedron", color = "#9fe0ff", speed = 0.6, wake }) {
+  return animateGlass(canvas, speed, (yaw, pitch, breath, light) =>
+    drawSolid(canvas, shape, yaw, "#e8edf2", color, 1, pitch, light, wake ? Math.min(1, breath + light) : 1), null, wake);
+}
+
+function lightweightGlass(canvas, { shape = "icosahedron", color = "#9fe0ff", speed = 0.6, zoom = 1, wake } = {}) {
   // The silhouette is inside the fragment shader, not at a triangle boundary.
   // Supersample the small chat canvas instead of multisampling the full quad.
   const chat = canvas.classList.contains("twyn-glass");
-  const gl = canvas.getContext("webgl", { premultipliedAlpha: true, antialias: false, alpha: true });
-  if (!gl) {
-    return animateGlass(canvas, speed, (yaw, pitch, breath, light) =>
-      drawSolid(canvas, shape, yaw, "#e8edf2", color, 1, pitch, light));
-  }
+  const gl = canvas.getContext("webgl", { premultipliedAlpha: true, antialias: false, alpha: true,
+    preserveDrawingBuffer: chat, failIfMajorPerformanceCaveat: true });
+  if (!gl) return flatGlass(canvas, {shape, color, speed, wake});
   const compile = (type, src) => {
     const s = gl.createShader(type);
     gl.shaderSource(s, src);
@@ -395,23 +415,21 @@ function lightweightGlass(canvas, { shape = "icosahedron", color = "#9fe0ff", sp
       gl.uniform1i(n("glow"), 1);
       gl.uniform1f(n("strength"), 0.95 + 0.8 * light);
     });
-  }, () => gl.getExtension("WEBGL_lose_context")?.loseContext());
+  }, () => gl.getExtension("WEBGL_lose_context")?.loseContext(), wake);
 }
 
 
 /**
  * The words floating above a twyn (what it's doing): plain glowing text, no box. Lives in
- * the canvas's parent, so it survives a change of renderer. place() takes canvas-relative
- * coordinates of the spot just above the body.
+ * the canvas's parent, so it survives a change of renderer.
  */
 function twynWords(host) {
   const el = document.createElement("div");
   el.className = "twyn-words out";
   el.setAttribute("aria-live", "polite");
   host.append(el);
-  let shown = "", timer = 0, canvas = null;
+  let shown = "", timer = 0;
   return {
-    attach(c) { canvas = c; },
     say(text) {
       if (text === shown) return;
       shown = text;
@@ -425,30 +443,34 @@ function twynWords(host) {
         el.classList.remove("out");
       }, 180);
     },
-    place(x, y) {
-      if (!canvas) return;
-      el.style.left = `${canvas.offsetLeft + x}px`;
-      el.style.top = `${canvas.offsetTop + y}px`;
-    },
     remove() { clearTimeout(timer); el.remove(); },
   };
 }
 
-// The chat twyn uses the world's glass (character.js). Performance mode, the setup screens,
-// and any failure to start it use the lightweight glass above, which keeps its shape and
-// shows only the words.
+// Chat uses the world's glass, performance mode uses the lighter shader, and
+// a broken graphics context falls back to a 2D canvas.
 let characterFactory = window.twynCharacter || null;
 window.addEventListener("twyn-character-ready", () => { characterFactory = window.twynCharacter || null; });
 
 function glass(canvas, options = {}) {
   if (!canvas.classList.contains("twyn-glass")) return lightweightGlass(canvas, options);
 
+  const wake = new WakeLight();
+  options = { ...options, wake };
   const words = twynWords(canvas.parentElement);
   let current = null, usingWorld = false, stopped = false, doing = null;
-  const wanted = () => !!characterFactory && !visuals.lite;
+  const wanted = () => !options.software && !!characterFactory && !visuals.lite;
 
+  function lost(event) {
+    if (stopped || event.target !== canvas) return;
+    // A lost WebGL context cannot paint the next frame. Keep the wake state
+    // and switch this body to the 2D renderer until the next model change.
+    options.software = true;
+    start();
+  }
   function start() {
     if (stopped) return;
+    canvas.removeEventListener?.("webglcontextlost", lost);
     current?.stop();
     // A WebGL canvas keeps its first context, so a change of renderer needs a fresh canvas.
     if (current) {
@@ -456,31 +478,28 @@ function glass(canvas, options = {}) {
       canvas.replaceWith(fresh);
       canvas = fresh;
     }
-    words.attach(canvas);
     usingWorld = wanted();
     try {
-      current = usingWorld ? characterFactory(canvas, { ...options, words }) : lightweightGlass(canvas, options);
+      current = options.software ? flatGlass(canvas, options)
+        : usingWorld ? characterFactory(canvas, { ...options, words }) : lightweightGlass(canvas, options);
     } catch (err) {
       window.__TAURI__?.core.invoke("ui_log", { message: `character: ${err}` }).catch(() => {});
       const fresh = canvas.cloneNode(false);
       canvas.replaceWith(fresh);
       canvas = fresh;
-      words.attach(canvas);
       usingWorld = false;
-      current = lightweightGlass(canvas, options);
+      // A failed shader can leave the canvas bound to a broken WebGL context.
+      // Never retry the same failing shader while opening the chat.
+      current = flatGlass(canvas, options);
     }
+    if (!options.software) canvas.addEventListener?.("webglcontextlost", lost);
     if (doing) activity(...doing);
   }
-  let woke = 0;
-  const restLevel = (kind) => (kind === "asleep" ? 0.06 : kind === "waking" ? 0.06 + 0.94 * woke : 1);
   function activity(kind, text = "") {
     doing = [kind, text];
-    if (kind !== "waking") woke = 0;
     if (usingWorld) current?.activity?.(kind, text);
     else {
-      current?.rest?.(restLevel(kind));
       // The lightweight glass doesn't change form: its words sit just above it.
-      words.place(canvas.clientWidth / 2, canvas.clientHeight * 0.2);
       words.say(text);
     }
   }
@@ -491,17 +510,17 @@ function glass(canvas, options = {}) {
 
   return {
     activity,
-    /** Real progress of its model waking, 0 to 1. */
-    wake(progress) {
-      woke = Math.max(0, Math.min(1, progress));
-      if (usingWorld) current?.wake?.(woke);
-      else if (doing?.[0] === "waking") current?.rest?.(restLevel("waking"));
+    syncSpin(data) { current?.syncSpin?.(data); },
+    engine(state) {
+      wake.update(state);
+      if (reducedMotion) current?.repaint?.();
     },
     strike() { current?.strike(); },
     speak() { current?.speak(); },
     busy(on) { current?.busy(on); },
     stop() {
       stopped = true;
+      canvas.removeEventListener?.("webglcontextlost", lost);
       window.removeEventListener("visuals", onChange);
       window.removeEventListener("twyn-character-ready", onChange);
       current?.stop();

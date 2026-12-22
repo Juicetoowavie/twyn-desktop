@@ -1,5 +1,5 @@
 //! Everything Twyn draws. Only single-width symbols are used so layouts line up in every terminal.
-use crate::{App, Browse, Screen, engine, hardware::GB, now};
+use crate::{App, Browse, Screen, engine, hardware::GB, input, now};
 use ratatui::{
     prelude::*,
     widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph, Wrap},
@@ -159,7 +159,7 @@ pub fn set_theme(name: &str) {
 }
 
 /// TWYN_REDUCED_MOTION: calmer screen, fewer redraws, no twinkling sky.
-fn reduced_motion() -> bool {
+pub fn reduced_motion() -> bool {
     std::env::var_os("TWYN_REDUCED_MOTION").is_some_and(|v| !v.is_empty())
 }
 
@@ -301,9 +301,120 @@ pub fn th() -> &'static Theme {
 
 const SPIN: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
+pub fn tour(f: &mut Frame, index: usize) {
+    use twyn::tour::{SCENES, Visual};
+    let area = f.area();
+    f.render_widget(Block::new().bg(th().bg).fg(th().text), area);
+    stars(f, area, th().bg);
+    let slide = &SCENES[index];
+    let mut col = centered(area, 62);
+    col.y += area.height.saturating_sub(22) / 2;
+    col.height = area.bottom().saturating_sub(col.y).min(22);
+    let [heading, art, copy, keys] = Layout::vertical([
+        Constraint::Length(2),
+        Constraint::Length(col.height.saturating_sub(10)),
+        Constraint::Min(4),
+        Constraint::Length(2),
+    ])
+    .areas(col);
+    f.render_widget(
+        Line::from(format!(
+            "TWYN  {}    {}/{}",
+            twyn::changelog::VERSION,
+            index + 1,
+            SCENES.len()
+        ))
+        .centered()
+        .fg(th().accent),
+        heading,
+    );
+    let t = if reduced_motion() {
+        0.
+    } else {
+        (now_ms() % 12000) as f32 * std::f32::consts::TAU / 12000.
+    };
+    let scale = (art.height as f32 * 0.43).min(art.width as f32 / 5.);
+    let mut point = |x: f32, y: f32, bright: bool| {
+        let x = (art.x as f32 + art.width as f32 * 0.5 + x * scale * 2.).round() as u16;
+        let y = (art.y as f32 + art.height as f32 * 0.5 + y * scale).round() as u16;
+        if art.contains(Position::new(x, y)) {
+            f.buffer_mut()[(x, y)]
+                .set_symbol(if bright { "●" } else { "·" })
+                .set_fg(if bright { th().accent } else { th().dim });
+        }
+    };
+    for i in 0..100 {
+        let a = i as f32 * std::f32::consts::TAU / 100.;
+        match slide.visual {
+            Visual::Globe => {
+                point(a.cos(), a.sin(), true);
+                for j in 0..4 {
+                    point(
+                        a.cos() * (t + j as f32 * std::f32::consts::FRAC_PI_4).sin(),
+                        a.sin(),
+                        false,
+                    );
+                }
+            }
+            Visual::Orbit => {
+                point(a.cos(), a.sin() * 0.42 + a.cos() * 0.28, false);
+                point(a.cos() * 0.48, a.sin() * 0.48, true);
+            }
+            Visual::Pulse => {
+                let x = i as f32 / 50. - 1.;
+                point(x, (x * 10. - t * 6.).sin() * (-3. * x * x).exp(), true);
+            }
+        }
+    }
+    if matches!(slide.visual, Visual::Orbit) {
+        point(t.cos(), t.sin() * 0.42 + t.cos() * 0.28, true);
+    }
+    f.render_widget(
+        Paragraph::new(vec![
+            Line::from(if slide.steps.is_empty() {
+                slide.title.clone()
+            } else {
+                slide.steps.join(" → ")
+            })
+            .bold(),
+            Line::default(),
+            Line::from(slide.detail.as_str()),
+        ])
+        .centered()
+        .wrap(Wrap { trim: true })
+        .fg(th().text),
+        copy,
+    );
+    f.render_widget(
+        Line::from(if index + 1 == SCENES.len() {
+            "← Back   Enter Finish"
+        } else if index == 0 {
+            "Enter Next   Esc Skip"
+        } else {
+            "← Back   Enter Next   Esc Skip"
+        })
+        .centered()
+        .fg(th().accent),
+        keys,
+    );
+}
+
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
     f.render_widget(Block::new().bg(th().bg).fg(th().text), area);
+    let area = if app.locked && area.height > 1 {
+        let [badge, rest] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+        f.render_widget(
+            Line::from(" Lockdown · offline   /lockdown or Settings ")
+                .fg(th().accent)
+                .bg(th().raised),
+            badge,
+        );
+        rest
+    } else {
+        area
+    };
     if app.routines.open || app.routines.pending.is_some() {
         let (title, text) = if let Some((p, _)) = &app.routines.pending {
             (
@@ -373,7 +484,9 @@ pub fn draw(f: &mut Frame, app: &App) {
         } else {
             "Arrows    Choose chat\nEnter     Open / start\nDelete    Remove chat"
         };
-        let keys = format!("{text}\nF2        Models\nF3        Routines\nCtrl+Q    Quit");
+        let keys = format!(
+            "{text}\n/lockdown Offline mode\nF2        Models\nF3        Routines\nCtrl+Q    Quit"
+        );
         let h = area.height.min(keys.lines().count() as u16 + 2);
         let card = centered(
             Rect {
@@ -487,7 +600,9 @@ fn home(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete: b
     let recent = app
         .chats
         .len()
-        .min((area.height.saturating_sub(14)) as usize);
+        .min(area.height.saturating_sub(14).max(1) as usize);
+    // The list moves up once the selected chat is past its end.
+    let first = (selected + 1).saturating_sub(crate::HOME_FIXED + recent);
     let content = 11 + if recent > 0 { recent as u16 + 2 } else { 0 };
     let top = area.y + area.height.saturating_sub(content + 2) / 2;
     let mut y = top;
@@ -569,7 +684,7 @@ fn home(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete: b
     y += 1;
     if recent > 0 {
         line(f, Line::from("Recent".fg(th().dim).bold()), &mut y);
-        for (n, c) in app.chats.iter().take(recent).enumerate() {
+        for (n, c) in app.chats.iter().enumerate().skip(first).take(recent) {
             let on = selected == n + crate::HOME_FIXED;
             let right = if on && confirm_delete {
                 "Delete again to remove".to_string()
@@ -615,6 +730,35 @@ fn home(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete: b
     version_tag(f, app, bottom, hints.width());
 }
 
+#[test]
+fn the_selected_chat_is_on_screen() {
+    let mut app = crate::test_app();
+    app.chats = (0..30)
+        .map(|n| crate::Chat {
+            id: n,
+            title: format!("chat {n:02}"),
+            draft: String::new(),
+            updated: 0,
+            turns: vec![],
+        })
+        .collect();
+    for (selected, height) in [(0, 24), (9, 24), (10, 24), (29, 24), (29, 14)] {
+        let shown = drawn(80, height, |f| {
+            home(f, f.area(), &app, selected + crate::HOME_FIXED, false)
+        });
+        assert!(shown.contains(&format!("› chat {selected:02}")), "{shown}");
+    }
+}
+
+/// What a test sees on a screen of this size.
+#[cfg(test)]
+fn drawn(width: u16, height: u16, draw: impl FnOnce(&mut Frame)) -> String {
+    let mut screen =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+    screen.draw(draw).unwrap();
+    screen.backend().to_string()
+}
+
 /// Twyn's version, quietly at the right end of a centered hint line. Left out when the line
 /// is too narrow to hold both, so it never covers the hints (the version is also in
 /// Settings → What's new and `twyn --version`).
@@ -645,9 +789,10 @@ fn version_tag(f: &mut Frame, app: &App, line: Rect, hint_width: usize) {
 }
 
 /// One stored or streaming reply, with tool steps shown as a compact, verified trail.
-fn reply_lines(text: &str, out: &mut Vec<Line<'static>>) {
+fn reply_lines(text: &str, width: u16, out: &mut Vec<Line<'static>>) {
     let mut fence = None;
-    for l in text.lines() {
+    let mut lines = text.lines().peekable();
+    while let Some(l) = lines.next() {
         if let Some(mark) = ["```", "~~~"]
             .into_iter()
             .find(|m| l.trim_start().starts_with(m))
@@ -657,11 +802,20 @@ fn reply_lines(text: &str, out: &mut Vec<Line<'static>>) {
             } else if fence == Some(mark) {
                 fence = None;
             }
-            out.push(Line::from(l.to_owned().fg(th().dim)));
             continue;
         }
         if fence.is_some() {
-            out.push(Line::from(l.to_owned().fg(th().text)));
+            out.push(Line::from(format!("  {l}").fg(th().accent)));
+            continue;
+        }
+        // A row of dashes makes the line above it a table's heading.
+        if lines.peek().is_some_and(|next| heads_table(l, next)) {
+            lines.next();
+            let mut rows = vec![cells(l)];
+            while let Some(row) = lines.next_if(|l| l.contains('|')) {
+                rows.push(cells(row));
+            }
+            table(&rows, width as usize, out);
             continue;
         }
         let styled = if let Some(rest) = l.strip_prefix("› ").or_else(|| l.strip_prefix("▸ ")) {
@@ -706,7 +860,81 @@ fn reply_lines(text: &str, out: &mut Vec<Line<'static>>) {
     }
 }
 
-/// The markdown models write in chat: headings, bullets, **bold** and `code`, in theme colors.
+fn cells(row: &str) -> Vec<String> {
+    let row = row.trim().replace("\\|", "\0");
+    let row = row.strip_prefix('|').unwrap_or(&row);
+    row.strip_suffix('|')
+        .unwrap_or(row)
+        .split('|')
+        .map(|c| {
+            Line::from(inline(c.trim(), false))
+                .to_string()
+                .replace('\0', "|")
+        })
+        .collect()
+}
+
+fn heads_table(head: &str, dashes: &str) -> bool {
+    let dashes = cells(dashes);
+    head.contains('|')
+        && dashes.len() == cells(head).len()
+        && dashes
+            .iter()
+            .all(|c| c.contains('-') && c.trim_matches(':').chars().all(|c| c == '-'))
+}
+
+/// A table in columns, the widest ones narrowed until it fits.
+fn table(rows: &[Vec<String>], width: usize, out: &mut Vec<Line<'static>>) {
+    const GAP: usize = 3;
+    let cell = |row: &[String], i: usize| row.get(i).cloned().unwrap_or_default();
+    let mut widths: Vec<usize> = (0..rows[0].len())
+        .map(|i| rows.iter().map(|r| cell(r, i).width()).max().unwrap_or(0))
+        .collect();
+    let room = width.saturating_sub(GAP * (widths.len() - 1));
+    while widths.iter().sum::<usize>() > room {
+        let widest = widths.iter_mut().max().unwrap();
+        if *widest <= 1 {
+            break;
+        }
+        *widest -= 1;
+    }
+    for (n, row) in rows.iter().enumerate() {
+        let wrapped: Vec<Vec<String>> = widths
+            .iter()
+            .enumerate()
+            .map(|(i, w)| {
+                let text = cell(row, i);
+                input::wrap(&text, *w)
+                    .into_iter()
+                    .map(|l| text[l].trim_end().to_string())
+                    .collect()
+            })
+            .collect();
+        for y in 0..wrapped.iter().map(Vec::len).max().unwrap_or(0) {
+            let mut line = String::new();
+            for (lines, w) in wrapped.iter().zip(&widths) {
+                let text = lines.get(y).map_or("", String::as_str);
+                line += text;
+                line += &" ".repeat(w.saturating_sub(text.width()) + GAP);
+            }
+            let line = line.trim_end().to_string().fg(th().text);
+            out.push(Line::from(if n == 0 { line.bold() } else { line }));
+        }
+        if n == 0 {
+            let rule = widths.iter().sum::<usize>() + GAP * (widths.len() - 1);
+            out.push(Line::from("─".repeat(rule).fg(th().dim)));
+        }
+    }
+}
+
+/// `title](https://…)` after a link's opening bracket: its title, its address and what follows.
+fn link(text: &str) -> Option<(&str, &str, &str)> {
+    let (title, rest) = text.split_once("](")?;
+    let (url, after) = rest.split_once(')')?;
+    (url.starts_with("http") && !title.contains(['[', ']'])).then_some((title, url, after))
+}
+
+/// The markdown models write in chat: headings, bullets, **bold**, `code` and links, in theme colors.
 fn markdown_line(l: &str) -> Line<'static> {
     let indent = l.len() - l.trim_start().len();
     let t = l.trim_start();
@@ -717,10 +945,17 @@ fn markdown_line(l: &str) -> Line<'static> {
     } else {
         (" ".repeat(indent), t, false)
     };
-    let mut spans: Vec<Span<'static>> = vec![lead.fg(th().accent)];
-    let (mut bold, mut code) = (heading, false);
+    let mut spans = vec![lead.fg(th().accent)];
+    spans.extend(inline(body, heading));
+    Line::from(spans)
+}
+
+/// **bold**, `code` and links in a piece of text.
+fn inline(body: &str, mut bold: bool) -> Vec<Span<'static>> {
+    let mut spans: Vec<Span<'static>> = vec![];
+    let mut code = false;
     let mut piece = String::new();
-    let mut chars = body.chars().peekable();
+    let mut chars = body.chars();
     let flush = |piece: &mut String, spans: &mut Vec<Span<'static>>, bold: bool, code: bool| {
         if piece.is_empty() {
             return;
@@ -738,7 +973,17 @@ fn markdown_line(l: &str) -> Line<'static> {
                 flush(&mut piece, &mut spans, bold, code);
                 code = !code;
             }
-            '*' if !code && chars.peek() == Some(&'*') => {
+            '[' if !code && link(chars.as_str()).is_some() => {
+                let (title, url, after) = link(chars.as_str()).unwrap();
+                chars = after.chars();
+                flush(&mut piece, &mut spans, bold, code);
+                piece = title.replace(['*', '`'], "");
+                flush(&mut piece, &mut spans, bold, true);
+                if title != url {
+                    spans.push(format!(" ({url})").fg(th().dim));
+                }
+            }
+            '*' if !code && chars.as_str().starts_with('*') => {
                 chars.next();
                 flush(&mut piece, &mut spans, bold, code);
                 bold = !bold;
@@ -747,7 +992,7 @@ fn markdown_line(l: &str) -> Line<'static> {
         }
     }
     flush(&mut piece, &mut spans, bold, code);
-    Line::from(spans)
+    spans
 }
 
 fn chat(f: &mut Frame, area: Rect, app: &App, i: usize) {
@@ -806,13 +1051,18 @@ fn chat(f: &mut Frame, area: Rect, app: &App, i: usize) {
         a.shown.set(ask_shown.max(1));
     }
     let ask_h = if ask.is_some() { ask_shown + 3 } else { 0 };
+    // The message box grows with the message, up to six lines; then it scrolls to the cursor.
+    let writing = app.run.is_none() || app.greeting();
+    let typed = if writing { &c.draft } else { "" };
+    let typed_lines = input::wrap(typed, inner_w.saturating_sub(1) as usize);
+    let input_h = (typed_lines.len() as u16).min((area.height / 3).clamp(1, 6));
     let [top, _, body, stat, ask_area, input, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Min(3),
         Constraint::Length(status.is_some() as u16),
         Constraint::Length(ask_h),
-        Constraint::Length(3),
+        Constraint::Length(input_h + 2),
         Constraint::Length(1),
     ])
     .areas(area);
@@ -828,15 +1078,26 @@ fn chat(f: &mut Frame, area: Rect, app: &App, i: usize) {
         },
         None => app.model.clone().fg(th().dim),
     };
+    let marker = if !app.locked && crate::tools::auto() {
+        if crate::tools::permission_mode() == "unsafe" {
+            " UNSAFE"
+        } else {
+            " auto"
+        }
+    } else {
+        ""
+    };
     let title = fit(
         &c.title,
-        (top.width as usize).saturating_sub(right.width() + 14),
+        (top.width as usize).saturating_sub(right.width() + 14 + marker.len()),
     );
-    let pad = (top.width as usize).saturating_sub(9 + title.width() + right.width() + 2);
+    let pad =
+        (top.width as usize).saturating_sub(9 + title.width() + right.width() + 2 + marker.len());
     f.render_widget(
         Line::from(vec![
             " ◈ ".fg(th().accent).bold(),
             "twyn".bold(),
+            marker.fg(th().accent),
             "  ".into(),
             title.fg(th().dim),
             " ".repeat(pad).into(),
@@ -877,7 +1138,7 @@ fn chat(f: &mut Frame, area: Rect, app: &App, i: usize) {
             lines.push(Line::default());
         }
         lines.push(Line::from(speaker.clone().fg(th().accent).bold()));
-        reply_lines(a, &mut lines);
+        reply_lines(a, col.width, &mut lines);
         lines.push(Line::default());
     }
     if let Some(r) = &app.run {
@@ -906,7 +1167,7 @@ fn chat(f: &mut Frame, area: Rect, app: &App, i: usize) {
                 "  your message goes out as soon as the model is ready".fg(th().dim),
             ));
         }
-        reply_lines(&r.text, &mut lines);
+        reply_lines(&r.text, col.width, &mut lines);
     }
     // A web search in progress gets its animation under the conversation.
     let mut col = col;
@@ -946,7 +1207,7 @@ fn chat(f: &mut Frame, area: Rect, app: &App, i: usize) {
         let block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(Style::new().fg(th().warn))
-            .title(" twyn wants to ".fg(th().warn).bold());
+            .title(" Allow this? ".fg(th().warn).bold());
         let inner = block.inner(card_area);
         f.render_widget(block, card_area);
         let text_area = Rect {
@@ -967,9 +1228,7 @@ fn chat(f: &mut Frame, area: Rect, app: &App, i: usize) {
         let at_end = scroll + shown >= total;
         let mut hint: Vec<Span> = vec![];
         if ask.sudo {
-            hint.push("password: ".fg(th().warn));
-            hint.push("•".repeat(ask.password.chars().count()).fg(th().text));
-            hint.push(" · ".fg(th().dim));
+            hint.push("System authentication only · ".fg(th().warn));
         }
         hint.push(if at_end {
             "Enter allow".fg(th().accent).bold()
@@ -989,41 +1248,37 @@ fn chat(f: &mut Frame, area: Rect, app: &App, i: usize) {
     // Input.
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(if app.run.is_some() {
-            th().dim
-        } else {
-            th().accent
-        }));
+        .border_style(Style::new().fg(if writing { th().accent } else { th().dim }));
     let input = Rect {
         y: input.y,
-        height: 3,
+        height: input_h + 2,
         ..wide
     };
     let inner = block.inner(input);
     f.render_widget(block, input);
-    frost(
-        f,
-        input,
-        if app.run.is_some() {
-            th().dim
-        } else {
-            th().accent
-        },
-    );
-    if app.run.is_none() {
-        let mut s = c.draft.as_str();
-        while s.width() >= inner.width as usize && !s.is_empty() {
-            s = &s[s.chars().next().unwrap().len_utf8()..]
-        }
+    frost(f, input, if writing { th().accent } else { th().dim });
+    if writing {
+        let at = input::cursor(typed, app.after);
+        let row = typed_lines.iter().rposition(|l| l.start <= at).unwrap_or(0);
+        let top = (row + 1).saturating_sub(inner.height as usize);
+        let column = typed[typed_lines[row].start..at].width() as u16;
         f.render_widget(
-            Paragraph::new(if s.is_empty() {
-                "Message twyn…".fg(th().dim)
+            if typed.is_empty() {
+                Paragraph::new("Message twyn…".fg(th().dim))
             } else {
-                s.fg(th().text)
-            }),
+                Paragraph::new(
+                    typed_lines[top..]
+                        .iter()
+                        .map(|l| Line::from(typed[l.clone()].fg(th().text)))
+                        .collect::<Vec<_>>(),
+                )
+            },
             inner,
         );
-        f.set_cursor_position((inner.x + s.width() as u16, inner.y));
+        f.set_cursor_position((
+            inner.x + column.min(inner.width.saturating_sub(1)),
+            inner.y + (row - top) as u16,
+        ));
     } else if ask.is_none() {
         f.render_widget(Paragraph::new("working… Esc to stop".fg(th().dim)), inner);
     }
@@ -1261,6 +1516,9 @@ fn debug(f: &mut Frame, area: Rect, app: &App) {
 fn models(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete: bool) {
     let rows = app.model_rows();
     let col = centered(area, 96);
+    // As wide as the longest name, leaving room for the other columns.
+    let longest = rows.iter().map(|r| r.label.width() + 1).max().unwrap_or(0);
+    let name_w = longest.min(col.width.saturating_sub(51) as usize).max(16);
     let mut l: Vec<Line> = vec![
         Line::from(vec![
             " ◈ ".fg(th().accent).bold(),
@@ -1279,13 +1537,22 @@ fn models(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete:
         Line::default(),
         Line::from(
             format!(
-                "  {:<16}{:>9}  {:<12}{}",
+                "  {:<name_w$}{:>9}  {:<12}{}",
                 "model", "size", "task skill", "on this computer"
             )
             .fg(th().dim),
         ),
     ];
-    for (n, r) in rows.iter().enumerate() {
+    if rows.is_empty() && app.locked {
+        l.push(Line::from(
+            "  No local models. Turn off Lockdown in Settings to download one.".fg(th().warn),
+        ));
+    }
+    // Room for the models between the lines above, the progress line and the hints. The list
+    // moves up once the selected model is past its end.
+    let room = (area.height as usize).saturating_sub(l.len() + 3).max(1);
+    let first = (selected + 1).saturating_sub(room);
+    for (n, r) in rows.iter().enumerate().skip(first).take(room) {
         let on = n == selected;
         let skill = match r.score {
             Some(s) => {
@@ -1300,7 +1567,13 @@ fn models(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete:
             None => "untested".into(),
         };
         let mut here: Vec<Span> = vec![];
-        if r.id == app.model && app.engine.is_some() {
+        if let Some(server) = crate::servers::get(&r.id) {
+            let kind = if server.local { "loopback" } else { "network" };
+            here.push(format!("{kind} {}", server.url).fg(th().warn));
+            if r.id == app.model && app.engine.is_some() {
+                here.push(" · in use".fg(th().accent));
+            }
+        } else if r.id == app.model && app.engine.is_some() {
             here.push("in use".fg(th().accent).bold());
         } else if r.installed {
             here.push("installed".fg(th().text));
@@ -1337,7 +1610,7 @@ fn models(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete:
             } else {
                 "  ".into()
             },
-            format!("{:<16}", fit(&r.label, 15))
+            format!("{:<name_w$}", fit(&r.label, name_w - 1))
                 .fg(if on { th().accent } else { th().text })
                 .bold(),
             format!("{:>7.1} GB  ", r.bytes as f64 / GB).fg(th().dim),
@@ -1381,10 +1654,12 @@ fn models(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete:
             ..col
         },
     );
-    let hint = if app.download.is_some() {
+    let hint = if app.locked {
+        "Lockdown · Enter use local model · Del remove · Esc back"
+    } else if app.download.is_some() {
         "↑↓ choose · C cancel download · T test · Del remove · Esc back"
     } else {
-        "↑↓ choose · Enter download & use · T test · Del remove · Esc back"
+        "↑↓ choose · Enter use · N network servers · T test · Del remove · Esc back"
     };
     f.render_widget(
         Paragraph::new(hint.fg(th().dim)).centered(),
@@ -1394,6 +1669,34 @@ fn models(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete:
             ..area
         },
     );
+}
+
+#[test]
+fn model_names_are_whole() {
+    let app = crate::test_app();
+    let shown = drawn(80, 40, |f| models(f, f.area(), &app, 0, false));
+    for m in crate::models::catalog() {
+        assert!(shown.contains(&format!(" {} ", m.label)), "{shown}");
+    }
+}
+
+#[test]
+fn models_fit_a_small_window() {
+    let mut app = crate::test_app();
+    app.note = "One download at a time".into();
+    app.models = vec![crate::models::Installed {
+        name: "my-own-model".into(),
+        bytes: 1,
+        files: vec![],
+        path: "my-own-model.gguf".into(),
+    }];
+    let last = app.model_rows().len() - 1;
+    for selected in [0, last] {
+        let shown = drawn(80, 24, |f| models(f, f.area(), &app, selected, false));
+        assert!(shown.contains("› "), "{shown}");
+        assert!(shown.contains(&app.note), "{shown}");
+        assert_eq!(shown.contains("my-own-model"), selected == last, "{shown}");
+    }
 }
 
 /// A spinning globe made of braille dots: continents drift past as it turns.
@@ -1594,4 +1897,34 @@ fn beam(words: &[String], width: usize) -> Line<'static> {
     row.push("  ".into());
     row.reverse();
     Line::from(row)
+}
+
+#[test]
+fn replies_show_no_markup() {
+    let shown = |text: &str, width| {
+        let mut lines = vec![];
+        reply_lines(text, width, &mut lines);
+        let lines: Vec<String> = lines.iter().map(Line::to_string).collect();
+        lines.join("\n")
+    };
+    assert_eq!(
+        shown("Run:\n```sh\n| a | b |\n|---|---|\n```\nDone.", 40),
+        "Run:\n  | a | b |\n  |---|---|\nDone."
+    );
+    assert_eq!(
+        shown(
+            "See [the **book**](https://a.b/c), `[x](https://y)` or list[0](1).",
+            80
+        ),
+        "See the book (https://a.b/c), [x](https://y) or list[0](1)."
+    );
+    let table = "| # | Used for |\n|---|:--:|\n| `a\\|b` | **films** and old photos |\n| c |\nEnd";
+    assert_eq!(
+        shown(table, 40),
+        "#     Used for\n──────────────────────────\na|b   films and old photos\nc\nEnd"
+    );
+    assert_eq!(
+        shown(table, 18),
+        "#     Used for\n──────────────────\na|b   films and\n      old photos\nc\nEnd"
+    );
 }
