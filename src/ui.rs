@@ -1414,6 +1414,9 @@ fn debug(f: &mut Frame, area: Rect, app: &App) {
 fn models(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete: bool) {
     let rows = app.model_rows();
     let col = centered(area, 96);
+    // As wide as the longest name, leaving room for the other columns.
+    let longest = rows.iter().map(|r| r.label.width() + 1).max().unwrap_or(0);
+    let name_w = longest.min(col.width.saturating_sub(51) as usize).max(16);
     let mut l: Vec<Line> = vec![
         Line::from(vec![
             " ◈ ".fg(th().accent).bold(),
@@ -1432,7 +1435,7 @@ fn models(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete:
         Line::default(),
         Line::from(
             format!(
-                "  {:<16}{:>9}  {:<12}{}",
+                "  {:<name_w$}{:>9}  {:<12}{}",
                 "model", "size", "task skill", "on this computer"
             )
             .fg(th().dim),
@@ -1501,7 +1504,7 @@ fn models(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete:
             } else {
                 "  ".into()
             },
-            format!("{:<16}", fit(&r.label, 15))
+            format!("{:<name_w$}", fit(&r.label, name_w - 1))
                 .fg(if on { th().accent } else { th().text })
                 .bold(),
             format!("{:>7.1} GB  ", r.bytes as f64 / GB).fg(th().dim),
@@ -1560,6 +1563,15 @@ fn models(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete:
             ..area
         },
     );
+}
+
+#[test]
+fn model_names_are_whole() {
+    let app = crate::test_app();
+    let shown = drawn(80, 40, |f| models(f, f.area(), &app, 0, false));
+    for m in crate::models::catalog() {
+        assert!(shown.contains(&format!(" {} ", m.label)), "{shown}");
+    }
 }
 
 /// A spinning globe made of braille dots: continents drift past as it turns.
