@@ -1147,7 +1147,18 @@ fn gpu_topic(text: &str) -> bool {
 fn machine_probe(asked: &str, previous: Option<&str>, os: &str) -> Option<&'static str> {
     let accepted = accepted_check(asked, previous);
     let t = intent_text(accepted.unwrap_or(asked));
-    if explanation_only(&t) || (accepted.is_none() && compound_request(&t)) {
+    if explanation_only(&t) {
+        return None;
+    }
+    if accepted.is_none() && plain::only_a_reading(&t) {
+        if plain::asks_what_is_busy(&t) {
+            return Some(process_command(os));
+        }
+        if let Some(command) = obvious_command(asked, os) {
+            return Some(command);
+        }
+    }
+    if accepted.is_none() && compound_request(&t) {
         return None;
     }
     let direct = accepted.is_some()
@@ -1272,6 +1283,7 @@ fn obvious_command(asked: &str, os: &str) -> Option<&'static str> {
         "can you check ",
         "could you check ",
         "how much ",
+        "how many ",
         "how long ",
         "want me to ",
         "do you want me to ",
@@ -1309,33 +1321,44 @@ fn obvious_command(asked: &str, os: &str) -> Option<&'static str> {
         || t.contains("what os")
     {
         4
+    } else if has("hostname") || (has("computer") && (has("name") || has("named") || has("called")))
+    {
+        5
+    } else if (has("cores") || has("threads")) && t.contains("how many") {
+        6
     } else {
         return None;
     };
     Some(system_checks(os)[topic])
 }
 
-fn system_checks(os: &str) -> [&'static str; 5] {
-    const LINUX: [&str; 5] = [
+fn system_checks(os: &str) -> [&'static str; 7] {
+    const LINUX: [&str; 7] = [
         "df -h /",
         "free -h",
         "uptime -p",
         "hostname -I",
         "cat /etc/os-release",
+        "hostname",
+        "nproc",
     ];
-    const MACOS: [&str; 5] = [
+    const MACOS: [&str; 7] = [
         "df -h /",
         "vm_stat",
         "uptime",
         "ipconfig getifaddr en0",
         "sw_vers",
+        "hostname",
+        "sysctl -n hw.logicalcpu",
     ];
-    const WINDOWS: [&str; 5] = [
+    const WINDOWS: [&str; 7] = [
         "Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free",
         "Get-CimInstance Win32_OperatingSystem | Select-Object FreePhysicalMemory, TotalVisibleMemorySize",
         "(Get-Date) - (Get-CimInstance Win32_OperatingSystem).LastBootUpTime",
         "Get-NetIPAddress -AddressFamily IPv4 | Select-Object IPAddress, InterfaceAlias",
         "Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version",
+        "hostname",
+        "(Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors",
     ];
     match os {
         "macos" => MACOS,
@@ -1648,6 +1671,23 @@ fn factual_questions_can_contain_numbers() {
     }
 }
 
+/// Instructions carry example figures. These words claim one for this computer instead.
+fn has_reading(text: &str) -> bool {
+    let t = text.to_ascii_lowercase().replace('’', "'");
+    [
+        "you have ",
+        "you've got ",
+        "you currently ",
+        "your computer has ",
+        "your system has ",
+        "your disk has ",
+        "your disk is ",
+        "right now",
+    ]
+    .iter()
+    .any(|s| t.contains(s))
+}
+
 // Older prompts included this annotation in assistant history. Some models
 // learned to print it on turns where they never called a tool.
 fn receipt(text: &str) -> bool {
@@ -1693,9 +1733,13 @@ struct Evidence {
     removals: Vec<String>,
     scheduled: Vec<String>,
     errors: Vec<String>,
+    /// What each successful tool did, in Twyn's own words.
+    outcomes: Vec<String>,
+    failed: bool,
 }
 
 mod evidence;
+mod plain;
 
 // Don't allow a plausible-looking hardware report to stand in for a reading.
 // General discussion of hardware (e.g. buying advice) is not a local report.
@@ -1779,6 +1823,7 @@ impl Evidence {
 
     fn success(&mut self, name: &str, args: &Value, output: &str) {
         self.succeeded = true;
+        self.outcomes.extend(plain::outcome(name, args, output));
         match name {
             "write_file" => {
                 self.writes.push(tools::arg(args, "path").to_owned());
@@ -2644,21 +2689,37 @@ async fn explain_result(
             tx.send(Update::Text(prose(&text, 0)))?;
             return Ok(());
         }
+        if let Some(said) = evidence.summary() {
+            tx.send(Update::Text(said))?;
+            return Ok(());
+        }
         if attempt == 0 {
-            let retry = if !evidence.removals.is_empty() || !evidence.writes.is_empty() {
-                "Describe each verified change in a separate sentence with the exact target in backticks. Mention any unfinished part briefly. Do not use tools."
-            } else if !evidence.readings.is_empty() {
-                "Use one short line per relevant measurement. Keep the original field label, number and unit together. Distinguish used, free and total. Omit deductions, calculations, commands and repeated rows. Explain any requested property that remains unknown."
-            } else {
+            messages.last_mut().unwrap()["content"] = json!(
                 "In one short sentence, explain what remains uncertain and suggest a useful next step. Omit figures, commands, raw errors and claims that you performed actions. Do not use tools."
-            };
-            messages.last_mut().unwrap()["content"] = json!(retry);
+            );
         }
     }
     tx.send(Update::Step(
         "! No reliable summary. Review Activity before trying again.".into(),
     ))?;
     Ok(())
+}
+
+/// The model's closing words were rejected. What the tools confirmed is already known, so it's
+/// shown as it is. Asking again costs a weak laptop a minute and usually fails the same way.
+async fn finish(
+    http: &Client,
+    at: &Endpoint,
+    messages: &mut Vec<Value>,
+    evidence: &Evidence,
+    tx: &UnboundedSender<Update>,
+) -> Result<()> {
+    if let Some(said) = evidence.summary() {
+        tx.send(Update::Clear)?;
+        tx.send(Update::Text(said))?;
+        return Ok(());
+    }
+    explain_result(http, at, messages, evidence, tx).await
 }
 
 fn read_only_command(cmd: &str) -> bool {
@@ -2926,8 +2987,9 @@ pub async fn agent(
                 "name": "run_command", "arguments": {"command": command}}})];
         }
         if calls.is_empty() {
-            if evidence.unsupported_reading(&text) || text.trim().is_empty() {
-                return explain_result(&http, &at, &mut messages, &evidence, tx).await;
+            let example = text_only && !has_reading(&text);
+            if (!example && evidence.unsupported_reading(&text)) || text.trim().is_empty() {
+                return finish(&http, &at, &mut messages, &evidence, tx).await;
             }
             if step == 0
                 && !must_look
@@ -2983,7 +3045,7 @@ pub async fn agent(
                 continue;
             }
             if fake {
-                return explain_result(&http, &at, &mut messages, &evidence, tx).await;
+                return finish(&http, &at, &mut messages, &evidence, tx).await;
             } else if !on_screen {
                 // Held back while it was checked: it passed, so it's shown now.
                 tx.send(Update::Clear)?;
@@ -3176,6 +3238,7 @@ pub async fn agent(
             if ok {
                 evidence.success(name, args, &out);
             } else if status == Outcome::Failed {
+                evidence.failed = true;
                 evidence.errors.extend(
                     out.lines()
                         .map(str::trim)
@@ -3185,6 +3248,14 @@ pub async fn agent(
                 );
             }
             progressed |= ok;
+            if ok
+                && probe.is_some()
+                && let Some(said) = plain::reading(tools::arg(args, "command"), &out)
+            {
+                tx.send(Update::Clear)?;
+                tx.send(Update::Text(said))?;
+                return Ok(());
+            }
             if ok && matches!(name, "web_search" | "fetch_url") {
                 has_sources = true;
             }
