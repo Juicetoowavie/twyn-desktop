@@ -1585,7 +1585,8 @@ async function factoryReset() {
 
 function confirmDialog(title, text, yes, extra, valid = () => true) {
   return new Promise((resolve) => {
-    const done = (v) => { modal.remove(); resolve(v); };
+    const before = document.activeElement;
+    const done = (v) => { modal.remove(); before.focus(); resolve(v); };
     const yesBtn = h("button", { class: "primary", type: "submit" }, yes);
     const modal = h("div", { class: "modal" },
       h("form", { class: "card glass", onsubmit: (e) => { e.preventDefault(); if (valid()) done(true); } },

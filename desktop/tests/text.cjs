@@ -124,3 +124,19 @@ async function modelsBack() {
   }
 }
 modelsBack().catch(e=>{console.error(e);process.exitCode=1;});
+async function dialogFocus() {
+  let focused = "message";
+  const document = {activeElement:{focus(){focused="message";}},body:{append(){}}};
+  let submit;
+  const ui = {document,h:(tag,attrs)=>{
+    if (tag==="form") submit = attrs.onsubmit;
+    return {focus(){focused="dialog";},remove(){focused="nothing";},addEventListener(){}};
+  }};
+  vm.runInNewContext(part("function confirmDialog(","let toastTimer"),ui);
+  const answer = ui.confirmDialog("Turn on Lockdown?","","Go offline");
+  assert.equal(focused,"dialog");
+  submit({preventDefault(){}});
+  assert.equal(await answer,true);
+  assert.equal(focused,"message","typing continues in the message box");
+}
+dialogFocus().catch(e=>{console.error(e);process.exitCode=1;});
