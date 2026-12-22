@@ -139,6 +139,14 @@ async function runIntro() {
   intro.data = await invoke("intro");
   const d = intro.data;
 
+  // Closed during setup: carry on with the twyn that was chosen.
+  const { model, model_label, name } = state.boot;
+  if (model) {
+    await choose({ id: model, label: model_label }, name);
+    if (!$("#naming").classList.contains("on")) showChoices();
+    return;
+  }
+
   // 1. The scan: a wireframe being scanned while the computer is read out.
   stage("scan");
   const stopScan = spin($("#scan canvas"), "icosahedron", "#cfd6dd", null, 1.6);
@@ -235,7 +243,7 @@ document.addEventListener("keydown", (e) => {
 });
 $("#pick").onclick = () => choose();
 
-async function choose(model) {
+async function choose(model, name = "") {
   const c = await checkCapacity(model || intro.data.choices[intro.pick]);
   if (!c) return;
   intro.stops.forEach((s) => s());
@@ -243,8 +251,8 @@ async function choose(model) {
   state.engine = { status: "loading", stage: "Starting", percent: null, error: "" };
   stage("naming");
   $("#naming-title").textContent = c.title ? `${c.title} · ${c.label}` : c.label;
-  $("#name-input").value = "";
-  intro.named = false;
+  $("#name-input").value = name;
+  intro.named = !!name;
   showEngine();
   setTimeout(() => $("#name-input").focus(), 400);
   try { await invoke("use_model", { id: c.id }); }
@@ -265,6 +273,7 @@ $("#wake").onclick = named;
 
 function named() {
   intro.named = true;
+  invoke("rename", { name: $("#name-input").value }).catch((e) => toast(String(e)));
   updateWake();
 }
 

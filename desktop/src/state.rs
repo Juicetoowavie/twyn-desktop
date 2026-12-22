@@ -345,6 +345,15 @@ impl Twyn {
         *hold(&self.setup) = Some(task);
     }
 
+    /// Back to choosing during the first run: stop, and forget the choice so Twyn doesn't
+    /// return to it next time.
+    pub fn unchoose(&self) -> Result<()> {
+        self.cancel_setup();
+        *hold(&self.engine) = None;
+        hold(&self.model).clear();
+        store::set(&self.db(), "model", "")
+    }
+
     /// Stop downloading or loading a model (a download resumes later).
     pub fn cancel_setup(&self) {
         if let Some(t) = hold(&self.setup).take() {

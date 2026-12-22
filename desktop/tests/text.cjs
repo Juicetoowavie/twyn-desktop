@@ -76,7 +76,8 @@ async function setup() {
     section('listen("setup"', "// The chosen model's server"),
     section("function showEngine(", "// ── First run"),
     section('document.addEventListener("keydown"', '$("#retry")'),
-    section("async function wake(", "/** Every model")
+    section("async function wake(", "/** Every model"),
+    section("async function runIntro(", "  // 1. The scan")+"}"
   ].join("\n"),ui);
   const settle=async()=>{await new Promise(setImmediate);return calls.splice(0);};
   ui.intro.data={choices:[{id:"a"},{id:"b"}]};
@@ -108,6 +109,13 @@ async function setup() {
   // A twyn picked from the full list comes without a shape, so its own is looked up.
   await ui.choose({id:"c",label:"C"});
   assert.equal((await settle()).find(c=>c[0]==="glass")[1].shape,"cube");
+
+  // Closed during setup: back to the chosen twyn and its name, not to the start.
+  ui.state.boot={model:"d",model_label:"D",name:"Nova"};
+  await ui.runIntro();
+  assert.deepEqual((await settle()).map(c=>c[0]),["intro","use_model","look_now","glass"]);
+  assert.equal(nodes["#name-input"].value,"Nova");
+  assert.equal(nodes["#wake"].disabled,true);
 }
 setup().catch(e=>{console.error(e);process.exitCode=1;});
 vm.runInNewContext(fs.readFileSync(require.resolve("../ui/activity.js"), "utf8"), context);
