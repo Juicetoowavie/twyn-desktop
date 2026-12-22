@@ -164,8 +164,8 @@ impl Onboard {
                 K::Backspace if !self.named => {
                     self.name.pop();
                 }
-                K::Enter if self.named => return Action::Retry,
-                K::Enter if !self.name.trim().is_empty() => {
+                K::Enter if self.named || self.name.trim().is_empty() => return Action::Retry,
+                K::Enter => {
                     self.named = true;
                     return Action::Named;
                 }

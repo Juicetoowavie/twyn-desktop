@@ -1567,12 +1567,8 @@ fn onboard_key(app: &mut App, http: &reqwest::Client, key: K) -> Result<()> {
             }
             app.status.clear();
         }
-        onboard::Action::Named => {
-            if app.ready() {
-                app.finish_onboarding()?;
-            }
-        }
-        onboard::Action::Retry => {
+        onboard::Action::Named if app.ready() => app.finish_onboarding()?,
+        onboard::Action::Named | onboard::Action::Retry => {
             if app.setup.is_none() && !app.ready() {
                 app.status.clear();
                 app.ensure_engine(http);
@@ -1582,6 +1578,20 @@ fn onboard_key(app: &mut App, http: &reqwest::Client, key: K) -> Result<()> {
         onboard::Action::Manual => app.open_models(None),
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn enter_tries_setup_again_with_or_without_a_name() {
+    for name in ["", "Ada"] {
+        let mut app = test_app();
+        let mut ob = onboard::Onboard::new(&app.hw);
+        ob.stage = onboard::Stage::Name;
+        ob.name = name.into();
+        app.onboard = Some(ob);
+        app.status = "No internet connection".into();
+        onboard_key(&mut app, &reqwest::Client::new(), K::Enter).unwrap();
+        assert!(app.setup.is_some(), "with the name {name:?}");
+    }
 }
 
 /// Erase everything Twyn keeps (and only that), then start over as a brand-new user.
