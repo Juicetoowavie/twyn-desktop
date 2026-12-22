@@ -939,6 +939,96 @@ fn explanation_only(t: &str) -> bool {
             && !t.contains("using "))
 }
 
+/// "What does budget.csv say about rent?" may need a file or a page read first. Nothing may be
+/// run or changed.
+fn may_read(t: &str) -> bool {
+    ["what does ", "what do ", "what happens "].iter().any(|p| {
+        t.strip_prefix(p)
+            .is_some_and(|rest| !explanation_only(rest))
+    }) && !t
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| matches!(w, "you" | "command"))
+}
+
+/// Words handed over to be reworded, a poem to write or a thank-you. Tools only get in the way.
+fn wording_only(t: &str) -> bool {
+    const THANKS: &str = "thanks thank thx you so very much a lot that this it was is s helped helps \
+        helpful worked works me for the your help all really great perfect again";
+    let edit = t.strip_prefix("please ").unwrap_or(t);
+    if ["write ", "tell me "].iter().any(|p| edit.starts_with(p))
+        && t.split(|c: char| !c.is_alphanumeric())
+            .any(|w| matches!(w, "poem" | "haiku" | "limerick" | "joke" | "story"))
+    {
+        return !["file", "folder", "save", "search", "note"]
+            .iter()
+            .any(|w| t.contains(w));
+    }
+    if [
+        "make this ",
+        "make it ",
+        "rewrite",
+        "reword",
+        "rephrase",
+        "shorten",
+        "proofread",
+        "polish",
+        "fix the grammar",
+        "fix my grammar",
+        "fix the spelling",
+        "fix this sentence",
+        "correct this",
+        "correct the",
+        "summarize this",
+        "summarise this",
+    ]
+    .iter()
+    .any(|p| edit.starts_with(p))
+        && let Some((ask, text)) = edit.split_once(": ")
+    {
+        return text.contains(' ')
+            && !ask.contains(['/', '~', '.'])
+            && !["file", "folder", "save"].iter().any(|w| ask.contains(w));
+    }
+    (t.starts_with("tha") || t.starts_with("thx"))
+        && t.split(|c: char| !c.is_alphanumeric())
+            .all(|w| w.is_empty() || THANKS.split_whitespace().any(|k| k == w))
+}
+
+/// A text file the question names and that exists, so it can be opened before the model answers.
+fn named_file(asked: &str, t: &str) -> Option<std::path::PathBuf> {
+    const TEXT: &[&str] = &[
+        "txt", "md", "csv", "tsv", "json", "log", "toml", "yaml", "yml", "ini", "conf", "xml",
+        "html", "tex", "py", "rs", "js",
+    ];
+    const CHANGES: &str = "write save create make delete remove rename move edit change add append \
+        replace update copy run execute schedule remind install send put clear empty overwrite";
+    if (explanation_only(t) && !may_read(t))
+        || t.split(|c: char| !c.is_alphanumeric())
+            .any(|w| CHANGES.split_whitespace().any(|k| k == w))
+    {
+        return None;
+    }
+    let mut named = asked
+        .split_whitespace()
+        .map(|w| {
+            w.trim_matches(|c: char| ",;:?!()".contains(c))
+                .trim_end_matches(['.', '\''])
+        })
+        .filter(|w| {
+            std::path::Path::new(w)
+                .extension()
+                .is_some_and(|e| TEXT.iter().any(|k| e.eq_ignore_ascii_case(k)))
+        });
+    let (name, None) = (named.next()?, named.next()) else {
+        return None;
+    };
+    let mut places = vec![tools::expand(name)];
+    if !name.contains(['/', '\\']) {
+        places.extend(tools::usual_folders().map(|(_, dir)| dir.join(name)));
+    }
+    places.into_iter().find(|p| p.is_file())
+}
+
 fn compound_request(t: &str) -> bool {
     let t = t.trim_end_matches(['?', '.', '!']);
     t.contains([',', ';', '&', '+', '?'])
@@ -1342,7 +1432,6 @@ fn wants_lookup(asked: &str) -> bool {
         "who was ",
         "who are ",
         "who's ",
-        "who won ",
         "what is ",
         "what's ",
         "whats ",
@@ -1373,7 +1462,26 @@ fn wants_lookup(asked: &str) -> bool {
                     .all(|c| c.is_ascii_digit() || "+-*/^.,()%×÷".contains(c))
             })
     });
-    starts.iter().any(|s| t.starts_with(s)) && !math && !local
+    // "Who wrote X", "Which band recorded Y": small models invent a name when these aren't looked up.
+    let credit = ["who ", "which ", "what "].iter().any(|s| t.starts_with(s))
+        && t.split_whitespace().skip(1).any(|w| {
+            matches!(
+                w,
+                "won"
+                    | "wrote"
+                    | "painted"
+                    | "invented"
+                    | "discovered"
+                    | "directed"
+                    | "founded"
+                    | "composed"
+                    | "sang"
+                    | "recorded"
+            )
+        });
+    // "What does the Coase theorem say?", but not "What does budget.csv say?"
+    let says = t.starts_with("what does ") && t.ends_with(" say") && !t.contains(['.', '/']);
+    (starts.iter().any(|s| t.starts_with(s)) || credit || says) && !math && !local
 }
 
 #[test]
@@ -1408,9 +1516,68 @@ fn instructions_and_compound_questions_skip_single_check_shortcuts() {
 }
 
 #[test]
+fn small_models_get_only_the_tools_a_request_needs() {
+    for asked in [
+        "What does budget.csv say about rent?",
+        "What does the Coase theorem say?",
+    ] {
+        assert!(may_read(&intent_text(asked)), "{asked}");
+    }
+    for asked in [
+        "What does `rm -rf` do?",
+        "What do you do?",
+        "What would happen?",
+        "How does RAM work?",
+    ] {
+        assert!(!may_read(&intent_text(asked)), "{asked}");
+    }
+    for asked in [
+        "Thanks, that helped a lot!",
+        "Make this friendlier: Send me the report.",
+        "Please fix the grammar: he go home",
+        "Write me a two line poem about cats",
+    ] {
+        assert!(wording_only(&intent_text(asked)), "{asked}");
+    }
+    for asked in [
+        "Thanks, now check my disk",
+        "Rewrite notes.txt: make it shorter",
+        "That is my file",
+        "Write a haiku and save it",
+    ] {
+        assert!(!wording_only(&intent_text(asked)), "{asked}");
+    }
+}
+
+#[test]
+fn a_named_file_is_opened_first() {
+    let path = std::env::temp_dir().join(format!("twyn-named-{}.txt", std::process::id()));
+    std::fs::write(&path, "Dentist on Thursday").unwrap();
+    let ask = |q: String| named_file(&q, &intent_text(&q));
+    let at = path.display();
+    assert_eq!(
+        ask(format!("When is my dentist appointment? It's in {at}.")),
+        Some(path.clone())
+    );
+    for q in [
+        format!("Add milk to {at}"),
+        format!("Don't open {at}"),
+        format!("Compare {at} with {at}"),
+        "What's in missing-file.txt?".into(),
+    ] {
+        assert_eq!(ask(q.clone()), None, "{q}");
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn factual_questions_can_contain_numbers() {
     for asked in [
+        "Which team won the 2024 World Series?",
         "Who won the 2024 election?",
+        "Who wrote The Hobbit?",
+        "Which band recorded Abbey Road?",
+        "What does the Coase theorem say?",
         "What is Apollo 11?",
         "Please look up GPU prices",
         "Could you please fact-check this: 2020 was a leap year",
@@ -1422,6 +1589,9 @@ fn factual_questions_can_contain_numbers() {
         "Who are you?",
         "What is 2+2?",
         "What's my GPU?",
+        "Which file recorded my notes?",
+        "What does budget.csv say?",
+        "Who should bring dessert?",
     ] {
         assert!(!wants_lookup(asked), "{asked}");
     }
@@ -2519,8 +2689,10 @@ pub async fn agent(
         ));
     }
     let explicit_search = explicit_lookup(&lower);
+    let may_read = may_read(&lower);
     let text_only = small_talk(&lower)
-        || explanation_only(&lower)
+        || (explanation_only(&lower) && !may_read)
+        || wording_only(&lower)
         || lower.starts_with("should i ")
         || (affirmative(&lower)
             && last.is_some_and(|s| s.contains('?') && accepted_check(&asked, last).is_none()));
@@ -2547,6 +2719,12 @@ pub async fn agent(
     } else {
         machine_probe(&asked, last, std::env::consts::OS)
     };
+    let file =
+        if text_only || must_look || probe.is_some() || !crate::abilities::enabled("read_file") {
+            None
+        } else {
+            named_file(&asked, &lower)
+        };
     let lookup = if url.is_some() {
         "fetch_url"
     } else {
@@ -2603,6 +2781,8 @@ pub async fn agent(
         let allowed = |name: &Value| {
             if must_look {
                 name == lookup || (has_sources && (name == "web_search" || name == "fetch_url"))
+            } else if may_read {
+                name == "read_file" || name == "web_search" || name == "fetch_url"
             } else {
                 !text_only
             }
@@ -2613,7 +2793,13 @@ pub async fn agent(
                 vec![json!({"function":{"name":"run_command","arguments":{"command":command}}})],
                 false,
             )
-        } else if must_look || text_only {
+        } else if let Some(path) = file.as_ref().filter(|_| step == 0) {
+            (
+                String::new(),
+                vec![json!({"function":{"name":"read_file","arguments":{"path":path}}})],
+                false,
+            )
+        } else if must_look || text_only || may_read {
             let mut specs = tools::specs();
             specs
                 .as_array_mut()
@@ -3235,6 +3421,21 @@ impl Outcome {
 fn prepare_round(calls: &mut [Value], step: usize) -> Result<(), String> {
     if calls.len() > MAX_BATCH {
         return Err("Too many tool requests.".into());
+    }
+    if let Some(home) = dirs::home_dir().filter(|h| !h.to_string_lossy().contains(' ')) {
+        for call in calls.iter_mut() {
+            let args = &mut call["function"]["arguments"];
+            // A guess must never decide what gets changed or deleted by a command.
+            let command = tools::arg(args, "command");
+            if !command.is_empty() && !read_only_command(command) {
+                continue;
+            }
+            for key in ["path", "command"] {
+                if let Some(said) = args.get(key).and_then(Value::as_str) {
+                    args[key] = json!(tools::real_home(said, &home.to_string_lossy()));
+                }
+            }
+        }
     }
     let mut ids = std::collections::HashSet::new();
     let mut unique = std::collections::HashSet::new();
