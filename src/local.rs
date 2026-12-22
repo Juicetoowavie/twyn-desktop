@@ -3636,6 +3636,14 @@ fn calls_in_text(text: &str) -> Vec<Value> {
             calls.push(json!({"function": {"name": name, "arguments": args}}));
         }
     }
+    // LFM and Qwen 3.5 write <function=web_search>. The name is enough to drop such a reply, so the
+    // arguments are left out.
+    if calls.is_empty() {
+        calls.extend(text.split("<function=").skip(1).filter_map(|call| {
+            let name = call.split('>').next()?.trim();
+            tools::is_tool(name).then(|| json!({"function": {"name": name, "arguments": {}}}))
+        }));
+    }
     calls
 }
 
@@ -3901,6 +3909,8 @@ fn finds_tool_calls_wrapped_in_tags() {
     assert_eq!(calls[0]["function"]["name"], "web_search");
     assert_eq!(calls[0]["function"]["arguments"]["query"], "twyn.chat");
     assert!(calls_in_text("Here is some JSON: {\"a\": 1}").is_empty());
+    let xml = "<tool_call>\n<function=web_search>\n<parameter=query>\ntwyn\n</parameter>\n</function>\n</tool_call>";
+    assert_eq!(calls_in_text(xml)[0]["function"]["name"], "web_search");
 }
 
 #[test]
