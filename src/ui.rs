@@ -1,5 +1,5 @@
 //! Everything Twyn draws. Only single-width symbols are used so layouts line up in every terminal.
-use crate::{App, Browse, Screen, engine, hardware::GB, now};
+use crate::{App, Browse, Screen, engine, hardware::GB, input, now};
 use ratatui::{
     prelude::*,
     widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph, Wrap},
@@ -919,13 +919,17 @@ fn chat(f: &mut Frame, area: Rect, app: &App, i: usize) {
         a.shown.set(ask_shown.max(1));
     }
     let ask_h = if ask.is_some() { ask_shown + 3 } else { 0 };
+    // The message box grows with the message, up to six lines; then it scrolls to the cursor.
+    let typed = if app.run.is_none() { &c.draft } else { "" };
+    let typed_lines = input::wrap(typed, inner_w.saturating_sub(1) as usize);
+    let input_h = (typed_lines.len() as u16).min((area.height / 3).clamp(1, 6));
     let [top, _, body, stat, ask_area, input, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Min(3),
         Constraint::Length(status.is_some() as u16),
         Constraint::Length(ask_h),
-        Constraint::Length(3),
+        Constraint::Length(input_h + 2),
         Constraint::Length(1),
     ])
     .areas(area);
@@ -1118,7 +1122,7 @@ fn chat(f: &mut Frame, area: Rect, app: &App, i: usize) {
         }));
     let input = Rect {
         y: input.y,
-        height: 3,
+        height: input_h + 2,
         ..wide
     };
     let inner = block.inner(input);
@@ -1133,19 +1137,27 @@ fn chat(f: &mut Frame, area: Rect, app: &App, i: usize) {
         },
     );
     if app.run.is_none() {
-        let mut s = c.draft.as_str();
-        while s.width() >= inner.width as usize && !s.is_empty() {
-            s = &s[s.chars().next().unwrap().len_utf8()..]
-        }
+        let at = input::cursor(typed, app.after);
+        let row = typed_lines.iter().rposition(|l| l.start <= at).unwrap_or(0);
+        let top = (row + 1).saturating_sub(inner.height as usize);
+        let column = typed[typed_lines[row].start..at].width() as u16;
         f.render_widget(
-            Paragraph::new(if s.is_empty() {
-                "Message twyn…".fg(th().dim)
+            if typed.is_empty() {
+                Paragraph::new("Message twyn…".fg(th().dim))
             } else {
-                s.fg(th().text)
-            }),
+                Paragraph::new(
+                    typed_lines[top..]
+                        .iter()
+                        .map(|l| Line::from(typed[l.clone()].fg(th().text)))
+                        .collect::<Vec<_>>(),
+                )
+            },
             inner,
         );
-        f.set_cursor_position((inner.x + s.width() as u16, inner.y));
+        f.set_cursor_position((
+            inner.x + column.min(inner.width.saturating_sub(1)),
+            inner.y + (row - top) as u16,
+        ));
     } else if ask.is_none() {
         f.render_widget(Paragraph::new("working… Esc to stop".fg(th().dim)), inner);
     }

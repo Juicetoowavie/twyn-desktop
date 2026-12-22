@@ -1,4 +1,5 @@
 mod cli;
+mod input;
 mod install;
 mod onboard;
 mod panel;
@@ -264,6 +265,8 @@ pub struct App {
     run: Option<Run>,
     status: String,
     scroll: u16,
+    /// How much of the open draft is after the cursor, in bytes.
+    after: usize,
     hw: hardware::Hardware,
     engine: Option<engine::Server>,
     setup: Option<Setup>,
@@ -326,6 +329,7 @@ fn load(db: Connection) -> Result<App> {
         run: None,
         status: String::new(),
         scroll: 0,
+        after: 0,
         hw,
         engine: None,
         setup: None,
@@ -373,6 +377,7 @@ impl App {
     fn open(&mut self, i: usize) {
         self.screen = Screen::Chat(i);
         self.scroll = 0;
+        self.after = 0;
     }
     /// Back to home. A chat with nothing in it is removed rather than left as clutter.
     fn open_settings(&mut self) {
@@ -779,6 +784,7 @@ impl App {
         }
         self.status.clear();
         self.scroll = 0;
+        self.after = 0;
         self.run = Some(Run {
             task: None,
             rx: None,
@@ -1820,16 +1826,9 @@ fn chat_key(app: &mut App, http: &reqwest::Client, key: K, ctrl: bool, i: usize)
             return app.command(i);
         }
         K::Enter => app.send(http.clone()),
-        K::Backspace => {
-            app.chats[i].draft.pop();
-        }
         K::Char('u') if ctrl => app.chats[i].draft.clear(),
-        K::Char(ch)
-            if !ctrl && !ch.is_control() && app.chats[i].draft.len() + ch.len_utf8() <= 4000 =>
-        {
-            app.chats[i].draft.push(ch)
-        }
-        _ => return Ok(()),
+        K::Char(_) if ctrl => return Ok(()),
+        _ => input::edit(&mut app.chats[i].draft, &mut app.after, key),
     }
     app.persist_draft()
 }
