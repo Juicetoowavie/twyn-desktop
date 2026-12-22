@@ -26,6 +26,21 @@ const TRAIL = [["› ", "run"], ["✓ ", "ok"], ["✗ ", "no"], ["! ", "warn"]];
 /** Emoji characters, as the core filters them (see is_emoji in src/local.rs). */
 const EMOJI = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{26FF}\u{2705}\u{2728}\u{274C}\u{274E}\u{2753}-\u{2755}\u{2757}\u{2763}\u{2764}\u{2795}-\u{2797}\u{27B0}\u{27BF}\u{2B50}\u{2B55}\u{2B1B}\u{2B1C}\u{200D}\u{FE0F}]/gu;
 
+/** List items as HTML, each deeper one inside the item above it. */
+function nestList(items, fmt) {
+  const open = [];
+  let html = "";
+  const close = () => { html += `</li></${open.pop().tag}>`; };
+  for (const {tag,n,depth,value} of items) {
+    while (open.length && (depth<open.at(-1).depth || depth===open.at(-1).depth && tag!==open.at(-1).tag)) close();
+    if (depth===open.at(-1)?.depth) html += "</li>";
+    else { open.push({tag,depth}); html += `<${tag}>`; }
+    html += `<li${n?` value="${parseInt(n,10)}"`:""}>${fmt(value)}`;
+  }
+  while (open.length) close();
+  return html;
+}
+
 function renderReply(text,native=false) {
   const out = [];
   let para = [], list = null, fence = null;
@@ -36,8 +51,8 @@ function renderReply(text,native=false) {
   };
   const flushList = () => {
     if(!list)return;
-    out.push(native?list.items.map(({n,value})=>`<span foreground="#9fe0ff">${n||"•"}</span>  ${fmt(value)}`).join("\n"):
-      `<${list.tag}>${list.items.map(({n,value})=>`<li${n?` value="${parseInt(n,10)}"`:""}>${fmt(value)}</li>`).join("")}</${list.tag}>`);
+    out.push(native?list.map(({n,depth,value})=>`${"  ".repeat(depth)}<span foreground="#9fe0ff">${n||"•"}</span>  ${fmt(value)}`).join("\n"):
+      nestList(list,fmt));
     list=null;
   };
   const flushFence=()=>{
@@ -56,7 +71,7 @@ function renderReply(text,native=false) {
     const trail = TRAIL.find(([m]) => raw.trimStart().startsWith(m));
     if (trail) { flushPara(); flushList(); out.push(native?`<tt>${escapeHtml(raw)}</tt>`:`<div class="step ${trail[1]}">${escapeHtml(raw.trim())}</div>`); continue; }
     const line = escapeHtml(raw.split(/(`[^`]*`)/).map((s,i)=>i%2?s:s.replace(EMOJI,"")).join(""));
-    if (!raw.trim()) { flushPara(); flushList(); continue; }
+    if (!raw.trim()) { flushPara(); continue; }
     const heading = /^\s*(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/.exec(line);
     const standalone=/^\s*(\*\*|__)(.{1,78}?)\1\s*$/.exec(line);
     if (heading||standalone) {
@@ -76,10 +91,9 @@ function renderReply(text,native=false) {
     const numbered = /^\s*(\d{1,6})[.)]\s+(.*)/.exec(line);
     if (bullet || numbered) {
       flushPara();
-      const tag = bullet ? "ul" : "ol";
-      if (list && list.tag !== tag) flushList();
-      list = list || { tag, items: [] };
-      list.items.push({n:numbered?numbered[1]+".":"",value:bullet?bullet[1]:numbered[2]});
+      const depth = /^\s*/.exec(raw)[0].replace(/\t/g,"    ").length>>1;
+      list = list || [];
+      list.push({tag:bullet?"ul":"ol",n:numbered?numbered[1]+".":"",depth,value:bullet?bullet[1]:numbered[2]});
       continue;
     }
     flushList();

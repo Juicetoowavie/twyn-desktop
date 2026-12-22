@@ -227,6 +227,7 @@ main { position: relative; min-width: 0; min-height: 0; }
 .body p { margin: 0 0 10px; }
 .body p:last-child { margin-bottom: 0; }
 .body ul, .body ol { margin: 0 0 10px; padding-left: 22px; }
+.body li > :is(ul,ol) { margin: 0; }
 .body code { font-family: var(--mono); font-size: inherit; background: rgba(255,255,255,0.07); padding: 1px 5px; border-radius: 5px; }
 .body pre { font-family: var(--mono); font-size: var(--s); background: rgba(0,0,0,0.5); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; overflow-x: auto; margin: 0 0 10px; }
 .body pre code { background: none; padding: 0; }

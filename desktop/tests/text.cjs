@@ -78,3 +78,10 @@ for (const hud of [false,true]) {
   assert.ok(reply.includes(hud?"3.":'value="3"'));
   assert.ok(!context.renderReply("<img src=x onerror=bad>",hud).includes("<img"));
 }
+for (const hud of [false,true]) {
+  const list=context.renderReply("1. **Fruit**\n   - pears\n     - conference\n\n   - figs\n2. Veg\n\t- leeks\n- end",hud);
+  assert.equal(list, hud ?
+    ["1.  <b>Fruit</b>","  •  pears","    •  conference","  •  figs","2.  Veg","    •  leeks","•  end"]
+      .map(l=>l.replace(/\S+/,'<span foreground="#9fe0ff">$&</span>')).join("\n") :
+    '<ol><li value="1"><b>Fruit</b><ul><li>pears<ul><li>conference</li></ul></li><li>figs</li></ul></li><li value="2">Veg<ul><li>leeks</li></ul></li></ol><ul><li>end</li></ul>');
+}
