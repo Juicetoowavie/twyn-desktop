@@ -41,13 +41,22 @@ function nestList(items, fmt) {
   return html;
 }
 
+/** The cells of an escaped table row. */
+const cells = (line) => line.trim().replace(/\\\|/g,"&#124;").replace(/^\||\|$/g,"").split("|").map((s) => s.trim());
+
 function renderReply(text,native=false) {
   const out = [];
-  let para = [], list = null, fence = null;
+  let para = [], table = null, list = null, fence = null;
   const fmt = s=>inline(s,native);
   const flushPara = () => {
     if (para.length) out.push(native?para.map(fmt).join("\n"):`<p>${para.map(fmt).join("<br>")}</p>`);
     para=[];
+    if (table) {
+      const rows=table.map(row=>table[0].map((_,i)=>fmt(row[i]||"")));
+      out.push(native?rows.map((row,i)=>row.map(c=>i?c:`<b>${c}</b>`).join("  ·  ")).join("\n"):
+        `<table>${rows.map((row,i)=>`<tr>${row.map(c=>i?`<td>${c}</td>`:`<th>${c}</th>`).join("")}</tr>`).join("")}</table>`);
+    }
+    table=null;
   };
   const flushList = () => {
     if(!list)return;
@@ -97,6 +106,15 @@ function renderReply(text,native=false) {
       continue;
     }
     flushList();
+    if (table) {
+      if (line.includes("|")) { table.push(cells(line)); continue; }
+      flushPara();
+    }
+    // A row of dashes makes the line above it a table's heading.
+    if (para.length && /^\s*\|?(\s*:?-+:?\s*\|)+(\s*:?-+:?\s*)?$/.test(line) && cells(line).length===cells(para.at(-1)).length) {
+      const head=cells(para.pop());
+      flushPara(); table=[head]; continue;
+    }
     para.push(line);
   }
   if (fence !== null) flushFence();

@@ -85,3 +85,10 @@ for (const hud of [false,true]) {
       .map(l=>l.replace(/\S+/,'<span foreground="#9fe0ff">$&</span>')).join("\n") :
     '<ol><li value="1"><b>Fruit</b><ul><li>pears<ul><li>conference</li></ul></li><li>figs</li></ul></li><li value="2">Veg<ul><li>leeks</li></ul></li></ol><ul><li>end</li></ul>');
 }
+for (const hud of [false,true]) {
+  const table="| Drive | Free |\n|---|--:|\n| `a\\|b` | <1 GB |\n| Main |";
+  assert.equal(context.renderReply(`Drives:\n${table}\nDone\n\n${table}`,hud), hud ?
+    ["Drives:","<b>Drive</b>  ·  <b>Free</b>\n<tt>a&#124;b</tt>  ·  &lt;1 GB\nMain  ·  ","Done","<b>Drive</b>  ·  <b>Free</b>\n<tt>a&#124;b</tt>  ·  &lt;1 GB\nMain  ·  "].join("\n\n") :
+    ["<p>Drives:</p>","<p>Done</p>",""].join("<table><tr><th>Drive</th><th>Free</th></tr><tr><td><code>a&#124;b</code></td><td>&lt;1 GB</td></tr><tr><td>Main</td><td></td></tr></table>"));
+  assert.ok(!context.renderReply("one | two\nthree | four",hud).includes("<t"));
+}
