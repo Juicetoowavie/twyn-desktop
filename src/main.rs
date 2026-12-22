@@ -2117,4 +2117,15 @@ mod tests {
         home_key(&mut app, K::Char('d'), false, 0, false).unwrap();
         assert_eq!(app.chats[0].draft, "d");
     }
+
+    #[tokio::test]
+    async fn settings_names_stand_apart() {
+        let mut app = app();
+        app.open_settings();
+        let mut screen =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 40)).unwrap();
+        screen.draw(|f| ui::draw(f, &app)).unwrap();
+        let shown = screen.backend().to_string();
+        assert!(shown.contains("Send a problem report for when"), "{shown}");
+    }
 }
