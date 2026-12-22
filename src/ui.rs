@@ -1446,7 +1446,11 @@ fn models(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete:
             "  No local models. Turn off Lockdown in Settings to download one.".fg(th().warn),
         ));
     }
-    for (n, r) in rows.iter().enumerate() {
+    // Room for the models between the lines above, the progress line and the hints. The list
+    // moves up once the selected model is past its end.
+    let room = (area.height as usize).saturating_sub(l.len() + 3).max(1);
+    let first = (selected + 1).saturating_sub(room);
+    for (n, r) in rows.iter().enumerate().skip(first).take(room) {
         let on = n == selected;
         let skill = match r.score {
             Some(s) => {
@@ -1571,6 +1575,25 @@ fn model_names_are_whole() {
     let shown = drawn(80, 40, |f| models(f, f.area(), &app, 0, false));
     for m in crate::models::catalog() {
         assert!(shown.contains(&format!(" {} ", m.label)), "{shown}");
+    }
+}
+
+#[test]
+fn models_fit_a_small_window() {
+    let mut app = crate::test_app();
+    app.note = "One download at a time".into();
+    app.models = vec![crate::models::Installed {
+        name: "my-own-model".into(),
+        bytes: 1,
+        files: vec![],
+        path: "my-own-model.gguf".into(),
+    }];
+    let last = app.model_rows().len() - 1;
+    for selected in [0, last] {
+        let shown = drawn(80, 24, |f| models(f, f.area(), &app, selected, false));
+        assert!(shown.contains("› "), "{shown}");
+        assert!(shown.contains(&app.note), "{shown}");
+        assert_eq!(shown.contains("my-own-model"), selected == last, "{shown}");
     }
 }
 
