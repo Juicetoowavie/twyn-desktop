@@ -920,7 +920,8 @@ fn chat(f: &mut Frame, area: Rect, app: &App, i: usize) {
     }
     let ask_h = if ask.is_some() { ask_shown + 3 } else { 0 };
     // The message box grows with the message, up to six lines; then it scrolls to the cursor.
-    let typed = if app.run.is_none() { &c.draft } else { "" };
+    let writing = app.run.is_none() || app.greeting();
+    let typed = if writing { &c.draft } else { "" };
     let typed_lines = input::wrap(typed, inner_w.saturating_sub(1) as usize);
     let input_h = (typed_lines.len() as u16).min((area.height / 3).clamp(1, 6));
     let [top, _, body, stat, ask_area, input, footer] = Layout::vertical([
@@ -1115,11 +1116,7 @@ fn chat(f: &mut Frame, area: Rect, app: &App, i: usize) {
     // Input.
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(if app.run.is_some() {
-            th().dim
-        } else {
-            th().accent
-        }));
+        .border_style(Style::new().fg(if writing { th().accent } else { th().dim }));
     let input = Rect {
         y: input.y,
         height: input_h + 2,
@@ -1127,16 +1124,8 @@ fn chat(f: &mut Frame, area: Rect, app: &App, i: usize) {
     };
     let inner = block.inner(input);
     f.render_widget(block, input);
-    frost(
-        f,
-        input,
-        if app.run.is_some() {
-            th().dim
-        } else {
-            th().accent
-        },
-    );
-    if app.run.is_none() {
+    frost(f, input, if writing { th().accent } else { th().dim });
+    if writing {
         let at = input::cursor(typed, app.after);
         let row = typed_lines.iter().rposition(|l| l.start <= at).unwrap_or(0);
         let top = (row + 1).saturating_sub(inner.height as usize);

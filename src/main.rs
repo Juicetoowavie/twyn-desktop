@@ -346,6 +346,25 @@ fn load(db: Connection) -> Result<App> {
     })
 }
 
+/// An app on an empty data folder, past first run.
+#[cfg(test)]
+fn test_app() -> App {
+    static HOME: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    let home = HOME.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("twyn-app-{}", std::process::id()));
+        // SAFETY: set once, before any test here opens the data folder.
+        unsafe { std::env::set_var("TWYN_HOME", &dir) };
+        store::open().unwrap();
+        dir
+    });
+    // Tests run side by side, so each gets a database of its own.
+    let db = home.join(format!("{:?}.sqlite3", std::thread::current().id()));
+    std::fs::copy(home.join("chats.sqlite3"), &db).unwrap();
+    let mut app = load(Connection::open(db).unwrap()).unwrap();
+    app.onboard = None;
+    app
+}
+
 impl App {
     fn set(&self, k: &str, v: &str) -> Result<()> {
         store::set(&self.db, k, v)
@@ -359,7 +378,7 @@ impl App {
             self.new_chat()?;
         }
         match self.screen {
-            Screen::Chat(i) if self.run.is_none() => {
+            Screen::Chat(i) if self.run.is_none() || self.greeting() => {
                 if !input::insert(&mut self.chats[i].draft, &mut self.after, text) {
                     self.status = "That was too long to paste, so its end was left out".into();
                 }
@@ -806,6 +825,10 @@ impl App {
     /// and goes out the moment the model is ready.
     fn send(&mut self, http: reqwest::Client) {
         self.queue(http, false)
+    }
+    /// The twyn is saying hello, which doesn't keep the user from writing.
+    pub fn greeting(&self) -> bool {
+        self.run.as_ref().is_some_and(|r| r.opener)
     }
     /// Let the twyn speak first in a fresh chat, as soon as the model is ready.
     fn greet(&mut self, http: reqwest::Client) {
@@ -1505,7 +1528,7 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
             Screen::Chat(_)
                 if cfg!(windows)
                     && k.code == K::Enter
-                    && app.run.is_none()
+                    && (app.run.is_none() || app.greeting())
                     && more_text(&mut held)? =>
             {
                 app.paste(&http, "\n")?
@@ -1834,7 +1857,15 @@ fn models_key(
 }
 
 fn chat_key(app: &mut App, http: &reqwest::Client, key: K, ctrl: bool, i: usize) -> Result<()> {
-    if let Some(r) = &mut app.run {
+    if app.greeting() && key != K::Esc {
+        // The user can write during the greeting; sending or leaving ends it.
+        let send = key == K::Enter && !app.chats[i].draft.trim().is_empty();
+        if (send || ctrl && key == K::Char('n'))
+            && let Some(t) = app.run.take().and_then(|r| r.task)
+        {
+            t.abort();
+        }
+    } else if let Some(r) = &mut app.run {
         if let Some(ask) = &mut r.ask {
             match key {
                 K::Down | K::PageDown | K::Up | K::PageUp => {
@@ -2038,4 +2069,36 @@ async fn main() -> Result<()> {
         );
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An app with an empty data folder and a model that never finishes loading.
+    fn app() -> App {
+        let mut app = test_app();
+        app.setup = Some(Setup {
+            stage: String::new(),
+            model: String::new(),
+            percent: None,
+            progress: mpsc::unbounded_channel().1,
+            task: tokio::spawn(std::future::pending()),
+        });
+        app
+    }
+
+    #[tokio::test]
+    async fn writing_during_the_greeting() {
+        let (mut app, http) = (app(), reqwest::Client::new());
+        app.new_chat().unwrap();
+        app.greet(http.clone());
+        for c in "hi".chars() {
+            chat_key(&mut app, &http, K::Char(c), false, 0).unwrap();
+        }
+        assert_eq!(app.chats[0].draft, "hi");
+        assert!(app.greeting());
+        chat_key(&mut app, &http, K::Enter, false, 0).unwrap();
+        assert!(app.run.as_ref().is_some_and(|r| !r.opener));
+    }
 }
