@@ -77,7 +77,8 @@ async function setup() {
     section("function showEngine(", "// ── First run"),
     section('document.addEventListener("keydown"', '$("#retry")'),
     section("async function wake(", "/** Every model"),
-    section("async function runIntro(", "  // 1. The scan")+"}"
+    section("async function runIntro(", "  // 1. The scan")+"}",
+    section("function modelRow(", "async function renderModels(")
   ].join("\n"),ui);
   const settle=async()=>{await new Promise(setImmediate);return calls.splice(0);};
   ui.intro.data={choices:[{id:"a"},{id:"b"}]};
@@ -116,6 +117,12 @@ async function setup() {
   assert.deepEqual((await settle()).map(c=>c[0]),["intro","use_model","look_now","glass"]);
   assert.equal(nodes["#name-input"].value,"Nova");
   assert.equal(nodes["#wake"].disabled,true);
+
+  // Removing a model redraws the list it was removed from.
+  let redrawn=0;
+  const row=ui.modelRow({id:"a",label:"A",gb:1,installed:true},()=>{},()=>redrawn++);
+  await row.children.find(c=>c?.props?.class==="del").props.onclick();
+  assert.equal(redrawn,1);
 }
 setup().catch(e=>{console.error(e);process.exitCode=1;});
 vm.runInNewContext(fs.readFileSync(require.resolve("../ui/activity.js"), "utf8"), context);

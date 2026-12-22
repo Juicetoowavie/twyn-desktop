@@ -300,14 +300,15 @@ async function wake() {
 /** Every model, for people who know what they want. */
 async function pickManually() {
   const rows = await invoke("model_list");
-  const network = await networkButton(() => { close(); return pickManually(); });
+  const refresh = () => { close(); return pickManually(); };
+  const network = await networkButton(refresh);
   const close = () => modal.remove();
   const modal = h("div", { class: "modal", onclick: (e) => e.target === modal && close() },
     h("div", { class: "card glass model-picker" },
       h("h2", {}, "All models"),
       h("p", { class: "dim" }, "Twyn's suggestions are tuned to this computer. A model that doesn't fit will be slow or won't start."),
       network,
-      h("div", {class:"model-options"}, rows.map((r) => modelRow(r, async () => { close(); await choose({ id: r.id, label: r.label }); }))),
+      h("div", {class:"model-options"}, rows.map((r) => modelRow(r, async () => { close(); await choose({ id: r.id, label: r.label }); }, refresh))),
       h("div", { class: "row" }, h("button", { onclick: close }, "Back")),
     ));
   document.body.append(modal);
@@ -1555,7 +1556,7 @@ async function networkButton(refresh) {
   } }, "Review network servers…");
 }
 
-function modelRow(r, onUse) {
+function modelRow(r, onUse, refresh) {
   const offline = r.current && ["error", "asleep"].includes(state.engine.status);
   const tags = [
     r.current ? (offline ? "offline" : "selected") : null,
@@ -1574,7 +1575,7 @@ function modelRow(r, onUse) {
     r.installed && !r.current && !r.served_by ? h("button", { class: "del", title: "Remove from this computer", onclick: async () => {
       if (!(await confirmDialog(`Remove ${r.label}?`, `Frees ${r.gb.toFixed(1)} GB. You can download it again later.`, "Remove"))) return;
       await invoke("remove_model", { id: r.id }).catch((e) => toast(String(e)));
-      renderModels();
+      refresh();
     } }, "Remove") : null,
   );
 }
@@ -1599,7 +1600,7 @@ async function renderModels() {
       toast(selected.installed ? `Switching to ${selected.label}` : `Downloading ${selected.label}. You can keep chatting once it's ready.`);
       renderModels();
     } catch (e) { toast(String(e)); }
-  })));
+  }, renderModels)));
 }
 
 async function factoryReset() {
