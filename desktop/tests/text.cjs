@@ -92,3 +92,13 @@ for (const hud of [false,true]) {
     ["<p>Drives:</p>","<p>Done</p>",""].join("<table><tr><th>Drive</th><th>Free</th></tr><tr><td><code>a&#124;b</code></td><td>&lt;1 GB</td></tr><tr><td>Main</td><td></td></tr></table>"));
   assert.ok(!context.renderReply("one | two\nthree | four",hud).includes("<t"));
 }
+const part = (start,end) => app.slice(app.indexOf(start),app.indexOf(end,app.indexOf(start)));
+async function chatList() {
+  const nav = {dataset:{},replaceChildren(...rows){this.rows=rows;}};
+  const ui = {state:{},recentVersion:0,searchRecent(){},ago:()=>"now",invoke:async()=>[{id:7,title:"Plans"}],
+    $:()=>nav,h:(tag,attrs,...kids)=>({tag,...attrs,kids})};
+  vm.runInNewContext(part("async function refreshChats(","function show("),ui);
+  await ui.refreshChats();
+  assert.deepEqual(nav.rows[0].kids.filter(k=>k.tag==="button").map(k=>k.class),["title","del"],"Tab reaches a chat and its delete button");
+}
+chatList().catch(e=>{console.error(e);process.exitCode=1;});

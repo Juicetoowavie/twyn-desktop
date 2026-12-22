@@ -411,7 +411,7 @@ async function refreshChats() {
       class: `chat-item${state.chat && c.id === state.chat.id ? " on" : ""}`,
       onclick: () => openChat(c.id),
     },
-    h("span", { class: "title" }, c.title),
+    h("button", { class: "title" }, c.title),
     h("span", { class: "when" }, ago(c.updated)),
     h("button", { class: "del", title: "Delete chat", "aria-label": "Delete chat", onclick: (e) => { e.stopPropagation(); deleteChat(c.id, c.title); } }, "×"),
   )));
