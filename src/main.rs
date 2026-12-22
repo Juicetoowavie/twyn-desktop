@@ -350,6 +350,40 @@ impl App {
     fn set(&self, k: &str, v: &str) -> Result<()> {
         store::set(&self.db, k, v)
     }
+    /// Pasted text goes to whatever is being typed in.
+    fn paste(&mut self, http: &reqwest::Client, text: &str) -> Result<()> {
+        if self.routines.open || self.routines.pending.is_some() || self.debug.help {
+            return Ok(());
+        }
+        if matches!(self.screen, Screen::Home { .. }) {
+            self.new_chat()?;
+        }
+        match self.screen {
+            Screen::Chat(i) if self.run.is_none() => {
+                if !input::insert(&mut self.chats[i].draft, &mut self.after, text) {
+                    self.status = "That was too long to paste, so its end was left out".into();
+                }
+                self.persist_draft()?;
+            }
+            Screen::Me => {
+                if let Some(t) = &mut self.me {
+                    t.insert_str(text);
+                }
+            }
+            Screen::Onboard => {
+                for c in text.chars() {
+                    onboard_key(self, http, K::Char(c))?;
+                }
+            }
+            Screen::Settings if self.settings.renaming.is_some() => {
+                for c in text.chars() {
+                    settings::key(&mut self.settings, &self.model, K::Char(c));
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
     fn current(&self) -> Option<usize> {
         match self.screen {
             Screen::Chat(i) => Some(i),
@@ -1121,6 +1155,8 @@ fn frame(t: &mut ratatui::DefaultTerminal, draw: impl FnOnce(&mut ratatui::Frame
 async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
     let mut review: Option<(Vec<String>, usize)> = None;
     let mut tour = twyn::tour::pending(&app.db).then_some(0usize);
+    // An event read while looking for the end of a paste, waiting its turn.
+    let mut held = None;
     let http = local::client()?;
     app.refresh(&http);
     if update::due(&app.db) {
@@ -1239,11 +1275,18 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
                 .unwrap_or(Duration::MAX)
                 .min(Duration::from_millis(500))
         };
-        if !event::poll(wait)? {
+        if held.is_none() && !event::poll(wait)? {
             continue;
         }
-        let Event::Key(k) = event::read()? else {
-            continue;
+        let k = match held.take().map_or_else(event::read, Ok)? {
+            Event::Key(k) => k,
+            Event::Paste(text) => {
+                if review.is_none() && tour.is_none() {
+                    app.paste(&http, &input::clean(&text))?;
+                }
+                continue;
+            }
+            _ => continue,
         };
         if k.kind == KeyEventKind::Release {
             continue;
@@ -1459,6 +1502,14 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
                 selected,
                 confirm_delete,
             } => home_key(&mut app, k.code, selected, confirm_delete)?,
+            Screen::Chat(_)
+                if cfg!(windows)
+                    && k.code == K::Enter
+                    && app.run.is_none()
+                    && more_text(&mut held)? =>
+            {
+                app.paste(&http, "\n")?
+            }
             Screen::Chat(i) => chat_key(&mut app, &http, k.code, ctrl, i)?,
             Screen::Models {
                 selected,
@@ -1468,6 +1519,23 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether more text is right behind this key press. Windows reports a paste as key presses,
+/// so an Enter with text behind it is one of the paste's line breaks.
+fn more_text(held: &mut Option<Event>) -> Result<bool> {
+    while held.is_none() && event::poll(Duration::ZERO)? {
+        let next = event::read()?;
+        if !matches!(&next, Event::Key(k) if k.kind == KeyEventKind::Release) {
+            *held = Some(next);
+        }
+    }
+    Ok(match held {
+        Some(Event::Key(k)) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
+            matches!(k.code, K::Char(_) | K::Enter | K::Tab)
+        }
+        _ => false,
+    })
 }
 
 /// Home rows: 0 New chat, 1 Me, 2 Settings, then recent chats.
@@ -1833,11 +1901,17 @@ fn chat_key(app: &mut App, http: &reqwest::Client, key: K, ctrl: bool, i: usize)
     app.persist_draft()
 }
 
+/// Give the terminal back as it was.
+fn restore() {
+    let _ = crossterm::execute!(std::io::stdout(), event::DisableBracketedPaste);
+    ratatui::restore();
+}
+
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<()> {
     report::install_crash_handler(|path, copied| {
         // Out of full-screen mode, then explain and keep the window open until it's read.
-        ratatui::restore();
+        restore();
         report::explain("Twyn crashed. Sorry about that!", path, copied);
     });
     let args: Vec<String> = std::env::args().collect();
@@ -1951,8 +2025,9 @@ async fn main() -> Result<()> {
     }
     let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::SetTitle("Twyn"));
     let mut t = ratatui::init();
+    let _ = crossterm::execute!(std::io::stdout(), event::EnableBracketedPaste);
     let result = run(&mut t, app).await;
-    ratatui::restore();
+    restore();
     if let Err(e) = &result {
         log_error(e);
         let (path, copied) = report::send(Some(&format!("{e:#}")));

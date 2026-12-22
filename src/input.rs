@@ -37,6 +37,25 @@ pub fn edit(draft: &mut String, after: &mut usize, key: K) {
     *after = draft.len() - at;
 }
 
+/// Pasted text as it can be typed: terminals send its line breaks as carriage returns.
+pub fn clean(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\t', "    ")
+        .chars()
+        .filter(|c| *c == '\n' || !c.is_control())
+        .collect()
+}
+
+/// Put text in at the cursor. False when its end didn't fit.
+pub fn insert(draft: &mut String, after: &mut usize, text: &str) -> bool {
+    let at = cursor(draft, *after);
+    let end = text.floor_char_boundary(MAX.saturating_sub(draft.len()));
+    draft.insert_str(at, &text[..end]);
+    *after = draft.len() - at - end;
+    end == text.len()
+}
+
 /// The lines `text` takes at this width, broken at spaces where it can be.
 pub fn wrap(text: &str, width: usize) -> Vec<Range<usize>> {
     let (mut lines, mut start, mut space, mut used) = (vec![], 0, None, 0);
@@ -82,6 +101,17 @@ mod tests {
         // A draft that was cleared or swapped can be shorter than where the cursor was.
         assert_eq!(cursor("ö", 1), 0);
         assert_eq!(cursor("", 9), 0);
+    }
+
+    #[test]
+    fn a_paste_stays_one_message() {
+        let (mut draft, mut after) = ("see:  ok?".to_string(), 4);
+        let pasted = clean("one\r\ntwo\r\tthree\u{1b}");
+        assert!(insert(&mut draft, &mut after, &pasted));
+        assert_eq!(draft, "see: one\ntwo\n    three ok?");
+        assert_eq!(&draft[cursor(&draft, after)..], " ok?");
+        assert!(!insert(&mut draft, &mut after, &"é".repeat(MAX)));
+        assert!(draft.len() >= MAX - 1 && draft.ends_with(" ok?"));
     }
 
     #[test]
