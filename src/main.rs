@@ -342,6 +342,25 @@ fn load(db: Connection) -> Result<App> {
     })
 }
 
+/// An app on an empty data folder, past first run.
+#[cfg(test)]
+fn test_app() -> App {
+    static HOME: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    let home = HOME.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("twyn-app-{}", std::process::id()));
+        // SAFETY: set once, before any test here opens the data folder.
+        unsafe { std::env::set_var("TWYN_HOME", &dir) };
+        store::open().unwrap();
+        dir
+    });
+    // Tests run side by side, so each gets a database of its own.
+    let db = home.join(format!("{:?}.sqlite3", std::thread::current().id()));
+    std::fs::copy(home.join("chats.sqlite3"), &db).unwrap();
+    let mut app = load(Connection::open(db).unwrap()).unwrap();
+    app.onboard = None;
+    app
+}
+
 impl App {
     fn set(&self, k: &str, v: &str) -> Result<()> {
         store::set(&self.db, k, v)

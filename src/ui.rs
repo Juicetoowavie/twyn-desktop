@@ -600,7 +600,9 @@ fn home(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete: b
     let recent = app
         .chats
         .len()
-        .min((area.height.saturating_sub(14)) as usize);
+        .min(area.height.saturating_sub(14).max(1) as usize);
+    // The list moves up once the selected chat is past its end.
+    let first = (selected + 1).saturating_sub(crate::HOME_FIXED + recent);
     let content = 11 + if recent > 0 { recent as u16 + 2 } else { 0 };
     let top = area.y + area.height.saturating_sub(content + 2) / 2;
     let mut y = top;
@@ -682,7 +684,7 @@ fn home(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete: b
     y += 1;
     if recent > 0 {
         line(f, Line::from("Recent".fg(th().dim).bold()), &mut y);
-        for (n, c) in app.chats.iter().take(recent).enumerate() {
+        for (n, c) in app.chats.iter().enumerate().skip(first).take(recent) {
             let on = selected == n + crate::HOME_FIXED;
             let right = if on && confirm_delete {
                 "Delete again to remove".to_string()
@@ -726,6 +728,35 @@ fn home(f: &mut Frame, area: Rect, app: &App, selected: usize, confirm_delete: b
     };
     f.render_widget(Paragraph::new(hints.fg(th().dim)).centered(), bottom);
     version_tag(f, app, bottom, hints.width());
+}
+
+#[test]
+fn the_selected_chat_is_on_screen() {
+    let mut app = crate::test_app();
+    app.chats = (0..30)
+        .map(|n| crate::Chat {
+            id: n,
+            title: format!("chat {n:02}"),
+            draft: String::new(),
+            updated: 0,
+            turns: vec![],
+        })
+        .collect();
+    for (selected, height) in [(0, 24), (9, 24), (10, 24), (29, 24), (29, 14)] {
+        let shown = drawn(80, height, |f| {
+            home(f, f.area(), &app, selected + crate::HOME_FIXED, false)
+        });
+        assert!(shown.contains(&format!("› chat {selected:02}")), "{shown}");
+    }
+}
+
+/// What a test sees on a screen of this size.
+#[cfg(test)]
+fn drawn(width: u16, height: u16, draw: impl FnOnce(&mut Frame)) -> String {
+    let mut screen =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+    screen.draw(draw).unwrap();
+    screen.backend().to_string()
 }
 
 /// Twyn's version, quietly at the right end of a centered hint line. Left out when the line
