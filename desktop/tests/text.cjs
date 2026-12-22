@@ -59,6 +59,35 @@ async function startup() {
   assert.equal(nodes["#message"].value,"typing while loading");
 }
 startup().catch(e=>{console.error(e);process.exitCode=1;});
+async function setup() {
+  const events = {}, calls = [], nodes = {};
+  const node = () => ({value:"",style:{},classList:{toggle(){},contains:()=>true},addEventListener:(name,fn)=>{events[name]=fn;},focus(){}});
+  const ui = {
+    state:{engine:{}, boot:{}}, $:name=>nodes[name]??=node(), listen:(name,fn)=>{events[name]=fn;},
+    document:{querySelector(){},addEventListener:(name,fn)=>{events[name]=fn;}},
+    h:(tag,props,...children)=>({tag,props,children:children.flat()}), glass:(_,look)=>{calls.push(["glass",look]);return {stop(){}};},
+    toast(){}, setTimeout(){}, stage(){}, resting(){}, fillWaking(){}, awake:()=>true,
+    checkCapacity:async m=>m, confirmDialog:async()=>true, enterApp:async()=>{calls.push(["enterApp"]);},
+    invoke:async(name,args)=>{calls.push([name,args]);return {shape:"cube",color:"#fff"};}
+  };
+  const section=(start,end)=>app.slice(app.indexOf(start),app.indexOf(end,app.indexOf(start)));
+  vm.runInNewContext([
+    section("const intro = ", "function stage(").replace("const","var"),
+    section("function showEngine(", "// ── First run"),
+    section('document.addEventListener("keydown"', '$("#retry")'),
+    section("async function wake(", "/** Every model")
+  ].join("\n"),ui);
+  const settle=async()=>{await new Promise(setImmediate);return calls.splice(0);};
+  ui.intro.data={choices:[{id:"a"},{id:"b"}]};
+  ui.intro.pick=1;
+
+  // Enter chooses a twyn, except on a button, which does its own thing.
+  events.keydown({key:"Enter",target:{closest:()=>({})}});
+  assert.equal((await settle()).length,0);
+  events.keydown({key:"Enter",target:{closest:()=>null}});
+  assert.equal((await settle()).find(c=>c[0]==="use_model")[1].id,"b");
+}
+setup().catch(e=>{console.error(e);process.exitCode=1;});
 vm.runInNewContext(fs.readFileSync(require.resolve("../ui/activity.js"), "utf8"), context);
 for (const mode of ["auto","unsafe"]) for (const verb of ["Ran","Starting"]) {
   const label = `${verb} without asking (${mode} mode): Run: df`;

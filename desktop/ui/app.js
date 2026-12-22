@@ -181,7 +181,7 @@ function showChoices() {
   intro.pick = Math.max(0, d.choices.findIndex((c) => c.id === d.recommended));
   d.choices.forEach((c, i) => {
     const canvas = h("canvas");
-    const card = h("div", { class: "card-choice", tabindex: 0, style: `--c:${c.color || "#cfd6dd"}`, onclick: () => select(i), ondblclick: choose },
+    const card = h("div", { class: "card-choice", tabindex: 0, style: `--c:${c.color || "#cfd6dd"}`, onkeydown: (e) => e.key === "Enter" && select(i), onclick: () => select(i), ondblclick: choose },
       canvas,
       c.id === d.recommended ? h("span", { class: "badge" }, "recommended for this computer") : null,
       h("p", { class: "title" }, c.title || c.label),
@@ -215,7 +215,7 @@ document.addEventListener("keydown", (e) => {
   const n = intro.data.choices.length;
   if (e.key === "ArrowRight") select((intro.pick + 1) % n);
   if (e.key === "ArrowLeft") select((intro.pick + n - 1) % n);
-  if (e.key === "Enter") choose();
+  if (e.key === "Enter" && !e.target.closest("button")) choose();
 });
 $("#pick").onclick = () => choose();
 
