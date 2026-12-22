@@ -92,7 +92,15 @@ pub fn specs() -> Value {
     TOOLS
         .iter()
         .filter(|t| crate::abilities::enabled(t.name))
-        .map(|t| spec(t.name, t.desc, t.params))
+        .map(|t| {
+            let mut spec = spec(t.name, t.desc, t.params);
+            if t.name == "schedule" {
+                // The engine keeps the model to these.
+                spec["function"]["parameters"]["properties"]["action"]["enum"] =
+                    json!(crate::routines::ACTIONS);
+            }
+            spec
+        })
         .collect()
 }
 
