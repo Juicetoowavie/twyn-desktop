@@ -140,3 +140,14 @@ async function dialogFocus() {
   assert.equal(focused,"message","typing continues in the message box");
 }
 dialogFocus().catch(e=>{console.error(e);process.exitCode=1;});
+{
+  const note = {style:{},replaceChildren(){}}, box = {top:700,height:56};
+  const ui = {innerHeight:780,clearTimeout(){},setTimeout(){},h(){},
+    $:name=>name==="#toast"?note:{getBoundingClientRect:()=>box}};
+  vm.runInNewContext(app.slice(app.indexOf("let toastTimer")).split("\n}\n")[0]+"\n}",ui);
+  ui.toast("Reply stopped");
+  assert.ok(780-parseInt(note.style.bottom,10)<box.top,"the note stays clear of the message box");
+  box.top = box.height = 0; // Settings, or setup
+  ui.toast("Saved");
+  assert.equal(note.style.bottom,"");
+}

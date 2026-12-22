@@ -1607,6 +1607,9 @@ function toast(text, ms = 4000) {
   const t = $("#toast");
   t.replaceChildren(h("span", {}, text));
   t.hidden = false;
+  // Clear of the message box and the memory note just above it.
+  const box = $("#composer").getBoundingClientRect();
+  t.style.bottom = box.height ? `${innerHeight - box.top + 32}px` : "";
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (t.hidden = true), ms);
 }
