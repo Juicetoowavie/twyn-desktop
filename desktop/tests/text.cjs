@@ -95,6 +95,15 @@ async function setup() {
   const step=(done,at)=>{now=at;events.setup({payload:{stage:"Downloading the model",percent:0,done,total:5*GB}});return ui.state.engine.detail;};
   assert.equal(step(GB,0),"1.0 of 5.0 GB");
   assert.equal(step(2*GB,60000),"2.0 of 5.0 GB · about 3 min left");
+
+  // Named before it's ready, it wakes by itself.
+  nodes["#name-input"].value="Nova";
+  nodes["#wake"].onclick();
+  assert.equal(nodes["#wake"].disabled,true);
+  await settle();
+  ui.state.engine={status:"ready"};
+  ui.showEngine();
+  assert.deepEqual((await settle()).map(c=>c[0]),["finish_intro","enterApp"]);
 }
 setup().catch(e=>{console.error(e);process.exitCode=1;});
 vm.runInNewContext(fs.readFileSync(require.resolve("../ui/activity.js"), "utf8"), context);

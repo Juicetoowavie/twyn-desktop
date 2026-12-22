@@ -114,7 +114,7 @@ function showEngine() {
 
 // ── First run ─────────────────────────────────────────────────────────────────
 
-const intro = { data: null, pick: 0, stops: [], skip: null };
+const intro = { data: null, pick: 0, stops: [], skip: null, named: false };
 
 function stage(id) {
   document.querySelectorAll(".stage").forEach((s) => s.classList.toggle("on", s.id === id));
@@ -245,6 +245,7 @@ async function choose(model) {
   intro.stops.push(glass($("#naming .chosen-shape"), { shape: c.shape || "icosahedron", color: c.color || "#9fe0ff", speed: 0.45, zoom: 0.9 }).stop);
   $("#naming-title").textContent = c.title ? `${c.title} · ${c.label}` : c.label;
   $("#name-input").value = "";
+  intro.named = false;
   showEngine();
   setTimeout(() => $("#name-input").focus(), 400);
   try { await invoke("use_model", { id: c.id }); }
@@ -253,13 +254,19 @@ async function choose(model) {
 
 // 5. Name it while it downloads; wake it once both are done.
 function updateWake() {
-  const named = $("#name-input").value.trim().length > 0;
-  $("#wake").disabled = !(named && state.engine.status === "ready");
-  $("#wake").textContent = state.engine.status === "ready" || !named ? "Wake up" : "Waking up when it's ready…";
+  if (intro.named && state.engine.status === "ready") return wake();
+  $("#wake").disabled = intro.named || !$("#name-input").value.trim();
+  $("#wake").textContent = intro.named ? "Waking up when it's ready…" : "Wake up";
 }
-$("#name-input").addEventListener("input", updateWake);
-$("#name-form").onsubmit = (e) => { e.preventDefault(); if (!$("#wake").disabled) wake(); };
-$("#wake").onclick = wake;
+$("#name-input").addEventListener("input", () => { intro.named = false; updateWake(); });
+$("#name-form").onsubmit = (e) => { e.preventDefault(); if (!$("#wake").disabled) named(); };
+$("#wake").onclick = named;
+
+function named() {
+  intro.named = true;
+  updateWake();
+}
+
 $("#retry").onclick = async () => {
   try {
     const current = await invoke("look_now");
@@ -271,9 +278,10 @@ $("#back-to-choose").onclick = async () => { await invoke("cancel_setup"); showC
 $("#manual").onclick = () => pickManually();
 
 async function wake() {
+  intro.named = false;
   try {
     await invoke("finish_intro", { name: $("#name-input").value });
-  } catch (e) { return toast(String(e)); }
+  } catch (e) { updateWake(); return toast(String(e)); }
   intro.stops.forEach((s) => s());
   $("#intro").hidden = true;
   await enterApp(true);
