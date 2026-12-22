@@ -35,9 +35,25 @@ const state = {
 // ── Engine status (sidebar and first run) ────────────────────────────────────
 
 listen("setup", ({ payload }) => {
-  state.engine = { status: "loading", stage: payload.stage, percent: payload.percent, error: "" };
+  const { stage, percent, done, total } = payload;
+  const last = state.engine;
+  const from = last.stage === stage && last.from ? last.from : { done, at: Date.now() };
+  const detail = stage.startsWith("Downloading") ? downloaded(done, total, from) : "";
+  state.engine = { status: "loading", stage, percent, error: "", detail, from };
   showEngine();
 });
+
+/** "1.2 of 5.0 GB · about 6 min left", going by the speed since `from`. */
+function downloaded(done, total, from) {
+  if (!total) return "";
+  const [unit, name, digits] = total >= 1024 ** 3 ? [1024 ** 3, "GB", 1] : [1024 ** 2, "MB", 0];
+  const size = `${(done / unit).toFixed(digits)} of ${(total / unit).toFixed(digits)} ${name}`;
+  const seconds = (Date.now() - from.at) / 1000;
+  if (seconds < 3 || done <= from.done) return size;
+  const left = (total - done) / ((done - from.done) / seconds) / 60;
+  return `${size} · ${left < 1 ? "under a minute" : left < 90 ? `about ${Math.round(left)} min` : `about ${Math.round(left / 60)} hours`} left`;
+}
+
 // The chosen model's server isn't answering (Twyn keeps knocking and connects when it's back).
 listen("asleep", ({ payload }) => {
   state.engine = { status: "asleep", stage: "", percent: null, error: payload };
@@ -87,7 +103,7 @@ function showEngine() {
   const setup = $("#naming .setup");
   if (!setup) return;
   $(".setup-stage", setup).textContent =
-    e.status === "ready" ? "Your twyn is awake." : e.status === "loading" ? e.stage : "";
+    e.status === "ready" ? "Your twyn is awake." : e.status === "loading" ? [e.stage, e.detail].filter(Boolean).join(" · ") : "";
   const bar = $(".bar", setup);
   bar.classList.toggle("indeterminate", e.status === "loading" && e.percent == null);
   $("i", bar).style.width = `${e.status === "ready" ? 100 : e.percent || 0}%`;

@@ -73,6 +73,7 @@ async function setup() {
   const section=(start,end)=>app.slice(app.indexOf(start),app.indexOf(end,app.indexOf(start)));
   vm.runInNewContext([
     section("const intro = ", "function stage(").replace("const","var"),
+    section('listen("setup"', "// The chosen model's server"),
     section("function showEngine(", "// ── First run"),
     section('document.addEventListener("keydown"', '$("#retry")'),
     section("async function wake(", "/** Every model")
@@ -86,6 +87,14 @@ async function setup() {
   assert.equal((await settle()).length,0);
   events.keydown({key:"Enter",target:{closest:()=>null}});
   assert.equal((await settle()).find(c=>c[0]==="use_model")[1].id,"b");
+
+  // A download says how much is left.
+  let now=0;
+  const GB=1024**3;
+  ui.Date={now:()=>now};
+  const step=(done,at)=>{now=at;events.setup({payload:{stage:"Downloading the model",percent:0,done,total:5*GB}});return ui.state.engine.detail;};
+  assert.equal(step(GB,0),"1.0 of 5.0 GB");
+  assert.equal(step(2*GB,60000),"2.0 of 5.0 GB · about 3 min left");
 }
 setup().catch(e=>{console.error(e);process.exitCode=1;});
 vm.runInNewContext(fs.readFileSync(require.resolve("../ui/activity.js"), "utf8"), context);

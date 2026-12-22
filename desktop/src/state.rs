@@ -300,7 +300,7 @@ impl Twyn {
                 tokio::spawn(async move {
                     while let Some(step) = progress.recv().await {
                         let percent = (step.done * 100).checked_div(step.total);
-                        let _ = app.emit("setup", json!({"stage": step.stage, "percent": percent}));
+                        let _ = app.emit("setup", json!({"stage": step.stage, "percent": percent, "done": step.done, "total": step.total}));
                     }
                 })
             };
