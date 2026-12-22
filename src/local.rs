@@ -1804,6 +1804,23 @@ async fn stream(
     result
 }
 
+/// The tool list sits near the top of the prompt, so changing it between rounds makes the engine
+/// read everything after it again. Send the full list every time and name the usable ones apart.
+fn limit_tools(body: &mut Value, all: Value) {
+    let usable = body["tools"].as_array().cloned().unwrap_or_default();
+    let named: Vec<_> = usable
+        .iter()
+        .map(|t| json!({"type":"function","function":{"name":t["function"]["name"]}}))
+        .collect();
+    if named.is_empty() {
+        body["tool_choice"] = json!("none");
+    } else if named.len() < all.as_array().map_or(0, Vec::len) {
+        body["tool_choice"] =
+            json!({"type":"allowed_tools","allowed_tools":{"mode":"auto","tools":named}});
+    }
+    body["tools"] = all;
+}
+
 async fn stream_reply(
     http: &Client,
     at: &Endpoint,
@@ -1823,6 +1840,10 @@ async fn stream_reply(
     let mut body = at.request(json!({"messages":messages,"tools":specs,"stream":true,
         "temperature":0.3,"top_p":0.9,"repeat_penalty":1.1,"max_tokens":limit,"cache_prompt":true,
         "stream_options":{"include_usage":true}}));
+    // Other servers may not know "allowed_tools", so they still get the short list.
+    if crate::engine::managed(at) {
+        limit_tools(&mut body, tools::specs());
+    }
     fit_request(&mut body, at.context)?;
     let request = http
         .post(format!("{}/v1/chat/completions", at.url))
@@ -2337,11 +2358,7 @@ pub async fn warm_up(
     progress: &crate::download::Progress,
 ) -> Option<f64> {
     let messages = context(&[], "hi");
-    let specs = if tiny_model(&crate::persona::active()) {
-        json!([])
-    } else {
-        tools::specs()
-    };
+    let specs = tools::specs();
     let chars: usize =
         messages.iter().map(|m| m.to_string().len()).sum::<usize>() + specs.to_string().len();
     let expected_ms = (chars as f64 / 3.6 / expected_tps.max(1.0) * 1000.0).max(300.0);
@@ -2491,7 +2508,11 @@ pub async fn agent(
     } else {
         tiny_model(&at.model)
     };
-    if tiny && let Some(system) = messages.first_mut().filter(|m| m["role"] == "system") {
+    // Twyn's own tiny models already have this in their instructions.
+    if tiny
+        && !at.model.is_empty()
+        && let Some(system) = messages.first_mut().filter(|m| m["role"] == "system")
+    {
         let original = system["content"].as_str().unwrap_or_default();
         system["content"] = json!(format!(
             "{original}\nTake one step at a time. Call at most one tool, wait for its result, then answer briefly. Never guess a measurement or claim success without confirmation."
@@ -3616,6 +3637,32 @@ fn calls_in_text(text: &str) -> Vec<Value> {
         }
     }
     calls
+}
+
+#[test]
+fn every_round_sends_the_same_tool_list() {
+    let all = tools::specs();
+    let search: Vec<_> = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["function"]["name"] == "web_search")
+        .cloned()
+        .collect();
+    for (offered, choice) in [
+        (all.clone(), Value::Null),
+        (json!([]), json!("none")),
+        (
+            json!(search),
+            json!({"type":"allowed_tools","allowed_tools":{"mode":"auto","tools":[
+            {"type":"function","function":{"name":"web_search"}}]}}),
+        ),
+    ] {
+        let mut body = json!({"tools": offered});
+        limit_tools(&mut body, all.clone());
+        assert_eq!(body["tools"], all);
+        assert_eq!(body["tool_choice"], choice);
+    }
 }
 
 #[test]
