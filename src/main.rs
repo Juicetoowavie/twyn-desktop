@@ -1524,7 +1524,7 @@ async fn run(t: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
             Screen::Home {
                 selected,
                 confirm_delete,
-            } => home_key(&mut app, k.code, selected, confirm_delete)?,
+            } => home_key(&mut app, k.code, ctrl, selected, confirm_delete)?,
             Screen::Chat(_)
                 if cfg!(windows)
                     && k.code == K::Enter
@@ -1564,7 +1564,13 @@ fn more_text(held: &mut Option<Event>) -> Result<bool> {
 /// Home rows: 0 New chat, 1 Me, 2 Settings, then recent chats.
 pub const HOME_FIXED: usize = 3;
 
-fn home_key(app: &mut App, key: K, selected: usize, confirm_delete: bool) -> Result<()> {
+fn home_key(
+    app: &mut App,
+    key: K,
+    ctrl: bool,
+    selected: usize,
+    confirm_delete: bool,
+) -> Result<()> {
     let rows = app.chats.len() + HOME_FIXED;
     let mut next = (selected, false);
     match key {
@@ -1606,7 +1612,7 @@ fn home_key(app: &mut App, key: K, selected: usize, confirm_delete: bool) -> Res
             }
         }
         // Typing anything starts a new chat with it.
-        K::Char(ch) if !ch.is_control() => {
+        K::Char(ch) if !ctrl && !ch.is_control() => {
             app.new_chat()?;
             app.chats[0].draft.push(ch);
             return Ok(());
@@ -2100,5 +2106,15 @@ mod tests {
         assert!(app.greeting());
         chat_key(&mut app, &http, K::Enter, false, 0).unwrap();
         assert!(app.run.as_ref().is_some_and(|r| !r.opener));
+    }
+
+    #[tokio::test]
+    async fn shortcuts_on_home_type_nothing() {
+        let mut app = app();
+        let chats = app.chats.len();
+        home_key(&mut app, K::Char('d'), true, 0, false).unwrap();
+        assert_eq!(app.chats.len(), chats);
+        home_key(&mut app, K::Char('d'), false, 0, false).unwrap();
+        assert_eq!(app.chats[0].draft, "d");
     }
 }
