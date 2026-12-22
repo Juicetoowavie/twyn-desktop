@@ -1944,6 +1944,25 @@ fn restore() {
     ratatui::restore();
 }
 
+/// Refuse options the app doesn't know, rather than open as if they had worked.
+fn check_options(args: &[String]) -> Result<()> {
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--debug" | install::IN_TERMINAL => {}
+            "--theme" => {
+                let name = args.next().unwrap_or_default();
+                anyhow::ensure!(
+                    ui::THEMES.iter().any(|t| t.name == name),
+                    "No theme named \"{name}\". `twyn --themes` lists them."
+                );
+            }
+            _ => anyhow::bail!("Unknown option {arg}. `twyn --help` lists them."),
+        }
+    }
+    Ok(())
+}
+
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<()> {
     report::install_crash_handler(|path, copied| {
@@ -2040,6 +2059,7 @@ async fn main() -> Result<()> {
     if args.get(1).is_some_and(|a| a == "ask") {
         return cli::ask(&args[2..]).await;
     }
+    check_options(&args[1..])?;
     let db = store::open()?;
     // One window at a time, so two copies don't each start an engine for the same model.
     let Some(_lock) = store::lock()? else {
@@ -2127,5 +2147,22 @@ mod tests {
         screen.draw(|f| ui::draw(f, &app)).unwrap();
         let shown = screen.backend().to_string();
         assert!(shown.contains("Send a problem report for when"), "{shown}");
+    }
+
+    #[test]
+    fn unknown_options_are_refused() {
+        let check =
+            |args: &[&str]| check_options(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+        let theme = ui::THEMES[1].name;
+        assert!(check(&[]).is_ok());
+        assert!(check(&["--theme", theme, "--debug", install::IN_TERMINAL]).is_ok());
+        for args in [
+            &["--them", theme][..],
+            &["--theme", "nope"],
+            &["--theme"],
+            &["hi"],
+        ] {
+            assert!(check(args).is_err(), "{args:?}");
+        }
     }
 }
