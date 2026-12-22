@@ -102,3 +102,25 @@ async function chatList() {
   assert.deepEqual(nav.rows[0].kids.filter(k=>k.tag==="button").map(k=>k.class),["title","del"],"Tab reaches a chat and its delete button");
 }
 chatList().catch(e=>{console.error(e);process.exitCode=1;});
+async function modelsBack() {
+  const keys = [], back = {}, drawer = {inert:true};
+  const ui = {state:{page:"chat"},drawer,settingsCategory:"General",
+    renderSettings(){},renderModels(){},show(page){ui.state.page=page;},openDrawer(){drawer.inert=true;},
+    $:name=>name==="#models-back"?back:null,document:{addEventListener:(_,fn)=>keys.push(fn)}};
+  vm.runInNewContext(part("async function openPage(","let meTimer")+part('document.addEventListener("keydown", e => {','document.addEventListener("visibilitychange"'),ui);
+  const escape = async()=>{keys[0]({key:"Escape"});await new Promise(setImmediate);};
+  for (const from of ["settings","chat"]) {
+    await ui.openPage(from);
+    await ui.openPage("models");
+    await ui.openPage("models"); // Lockdown redraws the open page
+    drawer.inert = false;
+    await escape();
+    assert.equal(ui.state.page,"models","Escape closes the open drawer first");
+    await escape();
+    assert.equal(ui.state.page,from);
+    await ui.openPage("models");
+    await back.onclick();
+    assert.equal(ui.state.page,from);
+  }
+}
+modelsBack().catch(e=>{console.error(e);process.exitCode=1;});

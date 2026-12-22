@@ -1093,7 +1093,9 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape" && state.as
 
 // ── Pages: Me, Settings, Models ───────────────────────────────────────────────
 
+let beforeModels = "chat";
 async function openPage(page, category) {
+  if (page === "models" && state.page !== "models") beforeModels = state.page;
   if (page === "me") {
     $("#me-text").value = await invoke("me");
     $(".saved-note").textContent = "";
@@ -1102,6 +1104,7 @@ async function openPage(page, category) {
   if (page === "models") await renderModels();
   show(page);
 }
+$("#models-back").onclick = () => openPage(beforeModels);
 
 let meTimer = 0;
 $("#me-text").addEventListener("input", () => {
@@ -1665,7 +1668,9 @@ $("#close-debug").onclick = () => openDrawer("");
 $("#tab-abilities").onclick = () => openDrawer("abilities");
 $("#tab-debug").onclick = () => openDrawer("debug");
 document.addEventListener("keydown", e => {
-  if (e.key === "Escape" && !e.repeat && !drawer.inert && !$(".modal:not([hidden])")) openDrawer("");
+  if (e.key !== "Escape" || e.repeat || $(".modal:not([hidden])")) return;
+  if (!drawer.inert) openDrawer("");
+  else if (state.page === "models") openPage(beforeModels);
 }, true);
 document.addEventListener("visibilitychange", watchDebug);
 

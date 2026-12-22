@@ -214,6 +214,7 @@ main { position: relative; min-width: 0; min-height: 0; }
 .page { position: absolute; inset: 0; display: flex; flex-direction: column; min-height: 0; animation: fade-in 0.3s ease; }
 .page > header { padding: 8px 24px 12px; }
 .page > header h2 { margin: 0; font-size: var(--l); letter-spacing: -0.01em; }
+#models-back { float: left; margin-right: 6px; }
 .chat-head { display: flex; align-items: baseline; gap: 12px; }
 
 .messages { flex: 1; overflow-y: auto; padding: 8px max(24px, calc((100% - 760px) / 2)) 24px; display: flex; flex-direction: column; gap: 18px; }
